@@ -110,6 +110,13 @@
         </svg>
         <span class="rail-label">What if</span>
       </button>
+
+      <button class="rail-item" data-task="live" id="rail-live" title="Simulated network: Live heartbeat monitoring, faults and DSA Inspector">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="2 12 6 12 9 4 15 20 18 12 22 12"></polyline>
+        </svg>
+        <span class="rail-label">Live</span>
+      </button>
     </nav>
 
     <!-- Task Drawer (320px wide, only 1 open at a time) -->
@@ -173,6 +180,7 @@
                   <option value="sample_small.txt">Small network (3 bridges)</option>
                   <option value="sample_dijkstra.txt">Dijkstra route (A-B-D cost 5)</option>
                   <option value="sample_disconnected.txt">Disconnected (3 networks, isolated F)</option>
+                  <option value="campus_network.txt">Campus network (redundant + SPOFs)</option>
                   <option value="sample_large.txt">Large network (120 stations)</option>
                 </select>
               </div>
@@ -362,6 +370,145 @@
           </div>
         </section>
 
+        <!-- 6. LIVE MODE (SIMULATED NETWORK) PANEL -->
+        <section class="task-panel" id="panel-live" data-panel="live">
+          <div class="live-mode-banner" id="live-mode-banner">
+            <span class="live-badge">Simulated network</span>
+            <span class="live-tick-readout" id="live-tick-readout">t = 0s</span>
+          </div>
+          <p class="field-hint" id="live-local-notice" style="margin-bottom:8px;">
+            Runs on local <code>server.py</code> only. Saved topology is never modified.
+          </p>
+
+          <div class="form-section">
+            <label class="field-label">Scenario &amp; View</label>
+            <div class="button-row">
+              <button class="btn btn-primary" id="btn-live-campus-demo">Run Campus Demo</button>
+            </div>
+            <div class="button-row" style="margin-top:4px;">
+              <button class="btn btn-secondary btn-sm-h" id="btn-live-load-campus">Load Campus</button>
+              <button class="btn btn-secondary btn-sm-h" id="btn-live-use-build">Clone Build</button>
+              <button class="btn btn-secondary btn-sm-h" id="btn-live-reset-layout" title="Restore tiered Live layout and fit to screen">Reset layout</button>
+            </div>
+            <div class="toggle-group" role="radiogroup" style="margin-top:6px;">
+              <label class="radio-tab">
+                <input type="radio" name="live-view-mode" value="observed" checked>
+                <span>Observed (Monitor)</span>
+              </label>
+              <label class="radio-tab">
+                <input type="radio" name="live-view-mode" value="actual">
+                <span>Actual (Truth)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="form-section divider-top">
+            <label class="field-label">Simulation Clock</label>
+            <div class="playback-toolbar">
+              <button class="btn-icon" id="btn-live-start" title="Start clock">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                <span>Start</span>
+              </button>
+              <button class="btn-icon" id="btn-live-pause" title="Pause clock">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                <span>Pause</span>
+              </button>
+              <button class="btn-icon" id="btn-live-step" title="Advance 1 second">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2"></line></svg>
+                <span>Step</span>
+              </button>
+              <button class="btn-icon" id="btn-live-reset" title="Reset simulation">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><polyline points="3 3 3 8 8 8"></polyline></svg>
+                <span>Reset</span>
+              </button>
+            </div>
+
+            <div class="input-pair-row">
+              <div class="field-col">
+                <span class="sub-label">Seed</span>
+                <input type="number" id="live-seed" class="form-input" value="42" aria-label="Simulation Seed">
+              </div>
+              <div class="field-col">
+                <span class="sub-label">Tick (ms): <span id="live-speed-label">1000</span></span>
+                <input type="range" id="live-speed" class="form-range" min="300" max="2000" step="100" value="1000" style="margin-top:8px;">
+              </div>
+            </div>
+            <label class="checkbox-row" style="margin-top:8px;">
+              <input type="checkbox" id="live-random-faults">
+              <span>Enable seeded random faults</span>
+            </label>
+          </div>
+
+          <div class="form-section divider-top">
+            <label class="field-label">Traffic Flow</label>
+            <div class="input-pair-row">
+              <div class="field-col">
+                <span class="sub-label">Source</span>
+                <div class="select-wrapper">
+                  <select id="live-flow-src" class="form-select"></select>
+                </div>
+              </div>
+              <div class="field-col">
+                <span class="sub-label">Destination</span>
+                <div class="select-wrapper">
+                  <select id="live-flow-dst" class="form-select"></select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-section divider-top">
+            <label class="field-label">Fault Injection (Multi-fault)</label>
+            <div class="select-wrapper">
+              <select id="live-fault-type" class="form-select">
+                <option value="link_cut">Link cut</option>
+                <option value="device_crash">Device crash</option>
+                <option value="congestion_spike">Congestion spike (+50ms)</option>
+                <option value="flapping_link">Flapping link</option>
+              </select>
+            </div>
+            <div class="select-wrapper" id="live-fault-link-wrap" style="margin-top:6px;">
+              <select id="live-fault-link" class="form-select"></select>
+            </div>
+            <div class="select-wrapper" id="live-fault-device-wrap" style="margin-top:6px; display:none;">
+              <select id="live-fault-device" class="form-select"></select>
+            </div>
+            <div class="button-row" style="margin-top:6px;">
+              <button class="btn btn-danger btn-sm-h" id="btn-live-inject-fault">Inject fault</button>
+              <button class="btn btn-secondary btn-sm-h" id="btn-live-repair-all">Repair all</button>
+            </div>
+          </div>
+
+          <div class="form-section divider-top">
+            <label class="field-label">Backup Link &amp; Replay Comparison</label>
+            <div class="input-pair-row">
+              <div class="field-col">
+                <span class="sub-label">From</span>
+                <div class="select-wrapper">
+                  <select id="live-backup-a" class="form-select"></select>
+                </div>
+              </div>
+              <div class="field-col">
+                <span class="sub-label">To</span>
+                <div class="select-wrapper">
+                  <select id="live-backup-b" class="form-select"></select>
+                </div>
+              </div>
+            </div>
+            <div class="input-action-row" style="margin-top:6px;">
+              <input type="number" id="live-backup-lat" class="form-input" min="1" max="9999" value="6" style="width:72px;" title="Base latency">
+              <button class="btn btn-secondary btn-sm-h flex-1" id="btn-live-add-backup">Add backup link</button>
+            </div>
+            <button class="btn btn-primary full-width btn-sm-h" id="btn-live-replay" style="margin-top:6px;">Replay last fault (Before/After)</button>
+            <div id="live-comparison-box" class="sub-results-box" style="display:none;"></div>
+          </div>
+
+          <div class="form-section divider-top">
+            <label class="field-label">Weak-point Warnings (Tarjan)</label>
+            <div id="live-weak-warnings" class="weak-warnings-box"></div>
+          </div>
+        </section>
+
       </div>
     </aside>
 
@@ -420,6 +567,9 @@
         </div>
       </div>
 
+      <!-- Hover Tooltip for Live Mode -->
+      <div class="live-hover-tooltip" id="live-hover-tooltip" style="display:none;" role="status"></div>
+
       <!-- Collapsible Transit Legend (Bottom Left) -->
       <div class="transit-legend" id="transit-legend">
         <div class="legend-header" id="btn-legend-toggle" role="button" tabindex="0" title="Toggle legend">
@@ -463,6 +613,54 @@
             <span>The route (shortest path)</span>
           </div>
         </div>
+        <div class="legend-body" id="legend-body-live" style="display:none;">
+          <div class="legend-row">
+            <svg width="24" height="16" viewBox="0 0 24 16">
+              <line x1="2" y1="8" x2="22" y2="8" stroke="var(--color-ink-subtle)" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+            <span>Normal link</span>
+          </div>
+          <div class="legend-row">
+            <svg width="24" height="16" viewBox="0 0 24 16">
+              <line x1="2" y1="8" x2="22" y2="8" stroke="var(--accent-focus)" stroke-width="4" stroke-linecap="round"/>
+            </svg>
+            <span>Active route</span>
+          </div>
+          <div class="legend-row">
+            <svg width="24" height="16" viewBox="0 0 24 16">
+              <line x1="2" y1="8" x2="22" y2="8" stroke="var(--accent-highlight)" stroke-width="3.5" stroke-linecap="round"/>
+            </svg>
+            <span>Congested / Flapping</span>
+          </div>
+          <div class="legend-row">
+            <svg width="24" height="16" viewBox="0 0 24 16">
+              <line x1="2" y1="8" x2="22" y2="8" stroke="var(--accent-danger)" stroke-width="3" stroke-dasharray="4 3" stroke-linecap="round"/>
+            </svg>
+            <span>Failed / Cut link</span>
+          </div>
+          <div class="legend-row">
+            <svg width="24" height="16" viewBox="0 0 24 16">
+              <line x1="2" y1="8" x2="22" y2="8" stroke="var(--color-ink-subtle)" stroke-width="2.5" stroke-linecap="round"/>
+              <line x1="12" y1="3" x2="12" y2="13" stroke="var(--color-ink)" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            <span>Bridge (single track)</span>
+          </div>
+          <div class="legend-row">
+            <svg width="20" height="18" viewBox="0 0 20 18">
+              <circle cx="10" cy="9" r="7.5" fill="none" stroke="var(--color-ink-muted)" stroke-width="1.4" stroke-dasharray="2.5 2"/>
+              <circle cx="10" cy="9" r="4.5" fill="var(--bg-control)" stroke="var(--accent-success)" stroke-width="2"/>
+            </svg>
+            <span>Articulation point (SPOF)</span>
+          </div>
+          <div class="legend-row">
+            <svg width="24" height="16" viewBox="0 0 24 16">
+              <circle cx="5" cy="8" r="3.5" fill="var(--accent-success)"/>
+              <circle cx="12" cy="8" r="3.5" fill="var(--accent-highlight)"/>
+              <circle cx="19" cy="8" r="3.5" fill="var(--accent-danger)"/>
+            </svg>
+            <span>UP / Suspect / Down</span>
+          </div>
+        </div>
       </div>
 
     </main>
@@ -478,6 +676,12 @@
         </button>
         <button class="dock-tab" id="tab-logs" role="tab" aria-selected="false" aria-controls="content-logs">
           Algorithm log
+        </button>
+        <button class="dock-tab" id="tab-live-monitor" role="tab" aria-selected="false" aria-controls="content-live-monitor">
+          Live alerts &amp; metrics
+        </button>
+        <button class="dock-tab" id="tab-dsa-inspector" role="tab" aria-selected="false" aria-controls="content-dsa-inspector">
+          DSA Inspector
         </button>
       </div>
 
@@ -529,6 +733,75 @@
           <button class="btn btn-secondary btn-xs" id="btn-clear-logs">Clear log</button>
         </div>
         <div class="log-stream" id="log-stream" tabindex="0"></div>
+      </div>
+
+      <!-- Tab 3: Live Alerts & Metrics (Simulated network) -->
+      <div class="dock-panel hidden" id="content-live-monitor" role="tabpanel" aria-labelledby="tab-live-monitor">
+        <div class="live-metrics-col">
+          <div class="structure-header">
+            <span class="structure-title">Simulated Network Metrics</span>
+            <span class="structure-meta" id="live-route-summary">Route: --</span>
+          </div>
+          <div class="metrics-grid" id="live-metrics-grid">
+            <div class="metric-card" title="100 * healthy_device_ticks / total_device_ticks">
+              <span class="metric-label">Uptime</span>
+              <span class="metric-val" id="metric-uptime">100%</span>
+            </div>
+            <div class="metric-card" title="100 * dropped_packets / sent_packets">
+              <span class="metric-label">Packet loss</span>
+              <span class="metric-val" id="metric-loss">0%</span>
+            </div>
+            <div class="metric-card" title="Mean path latency across delivered packets">
+              <span class="metric-label">Avg latency</span>
+              <span class="metric-val" id="metric-latency">0ms</span>
+            </div>
+            <div class="metric-card" title="Ticks from fault start until 3 missed heartbeats">
+              <span class="metric-label">Detection time</span>
+              <span class="metric-val" id="metric-detect">--</span>
+            </div>
+            <div class="metric-card" title="Ticks from fault repair until 2 consecutive OK probes">
+              <span class="metric-label">Recovery time</span>
+              <span class="metric-val" id="metric-recover">--</span>
+            </div>
+          </div>
+          <div class="metric-formula-hint">
+            Uptime = healthy/total ticks; Loss = dropped/sent; Detect = 3 misses; Recover = 2 OKs.
+          </div>
+        </div>
+        <div class="live-alerts-col">
+          <div class="structure-header">
+            <span class="structure-title">Max-Heap Ranked Alerts (Severity &rarr; Affected &rarr; Oldest)</span>
+            <span class="structure-meta" id="live-alert-count">0 active</span>
+          </div>
+          <div class="alerts-list" id="live-alerts-list">
+            <span class="empty-ticket-hint">No active alerts. Network healthy.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 4: DSA Inspector -->
+      <div class="dock-panel hidden" id="content-dsa-inspector" role="tabpanel" aria-labelledby="tab-dsa-inspector">
+        <div class="dsa-events-col">
+          <div class="structure-header">
+            <span class="structure-title">Event Trace</span>
+            <div class="dsa-step-controls">
+              <button class="btn btn-secondary btn-xs" id="btn-dsa-pause">Pause</button>
+              <button class="btn btn-secondary btn-xs" id="btn-dsa-prev">Prev</button>
+              <button class="btn btn-secondary btn-xs" id="btn-dsa-next">Next</button>
+            </div>
+          </div>
+          <div class="dsa-event-list" id="dsa-event-list">
+            <span class="empty-ticket-hint">Run Simulated network ticks to inspect real C data structures.</span>
+          </div>
+        </div>
+        <div class="dsa-detail-col">
+          <div class="structure-header">
+            <span class="structure-title" id="dsa-detail-algo">DSA Inspector</span>
+            <span class="algo-status-badge" id="dsa-detail-complexity">O(1)</span>
+          </div>
+          <div class="dsa-detail-why" id="dsa-detail-why">Select an event to inspect live C algorithm state, complexity, and purpose.</div>
+          <pre class="dsa-detail-state" id="dsa-detail-state">{}</pre>
+        </div>
       </div>
 
     </div>

@@ -278,6 +278,91 @@ class TestNetworkApi(unittest.TestCase):
         status, _, body = self.request("POST", "/api/device", data="This is not JSON", headers={"Content-Type": "application/json"})
         self.assertEqual(status, 400)
 
+    def test_13_live_heartbeat_thresholds_and_observed_unknown(self):
+        # Load campus network into Live Mode without changing saved STATE
+        self.request("POST", "/api/load/sample_small.txt")
+        _, _, before_build_txt = self.request("GET", "/api/export")
+
+        status, _, body = self.request("POST", "/api/live/init", {"source": "campus", "seed": 123})
+        self.assertEqual(status, 200)
+        st = json.loads(body)
+        self.assertTrue(st["localMode"])
+        self.assertEqual(st["monitor"], "Monitor_NOC")
+
+        # Saved topology must remain untouched!
+        _, _, after_build_txt = self.request("GET", "/api/export")
+        self.assertEqual(before_build_txt, after_build_txt)
+
+        # Inject critical bridge link cut Core_R1 - Eng_SW
+        status, _, body = self.request("POST", "/api/live/fault", {"type": "link_cut", "a": "Core_R1", "b": "Eng_SW"})
+        self.assertEqual(status, 200)
+
+        # Tick 1 & 2 -> SUSPECT (not DOWN yet, misses = 1, 2)
+        for expected_miss in (1, 2):
+            _, _, body = self.request("POST", "/api/live/control", {"action": "step"})
+            st = json.loads(body)
+            eng_sw = next(d for d in st["devices"] if d["name"] == "Eng_SW")
+            self.assertEqual(eng_sw["observedStatus"], "SUSPECT")
+            self.assertEqual(eng_sw["missCount"], expected_miss)
+
+        # Tick 3 -> DOWN declared after 3 consecutive misses
+        _, _, body = self.request("POST", "/api/live/control", {"action": "step"})
+        st = json.loads(body)
+        dev_map = {d["name"]: d for d in st["devices"]}
+        self.assertEqual(dev_map["Eng_SW"]["observedStatus"], "DOWN")
+        # Frontier node Eng_SW has only 1 reachable reporting neighbor (Core_R1) -> Unknown
+        self.assertEqual(dev_map["Eng_SW"]["observedRole"], "UNKNOWN")
+        # Strictly downstream nodes behind Eng_SW -> Unreachable
+        self.assertEqual(dev_map["Eng_PC1"]["observedRole"], "UNREACHABLE")
+        self.assertEqual(dev_map["Eng_AP"]["observedRole"], "UNREACHABLE")
+        self.assertTrue(len(st["alerts"]) >= 1)
+
+        # Repair -> requires 2 consecutive successes (tick 4 = RECOVERING, tick 5 = UP)
+        self.request("POST", "/api/live/fault", {"type": "repair", "scope": "all"})
+        _, _, body = self.request("POST", "/api/live/control", {"action": "step"})
+        st = json.loads(body)
+        dev_map = {d["name"]: d for d in st["devices"]}
+        self.assertEqual(dev_map["Eng_SW"]["observedStatus"], "RECOVERING")
+        self.assertEqual(dev_map["Eng_SW"]["okCount"], 1)
+
+        _, _, body = self.request("POST", "/api/live/control", {"action": "step"})
+        st = json.loads(body)
+        dev_map = {d["name"]: d for d in st["devices"]}
+        self.assertEqual(dev_map["Eng_SW"]["observedStatus"], "UP")
+        self.assertEqual(dev_map["Eng_SW"]["okCount"], 2)
+
+    def test_14_live_multiple_faults_and_determinism(self):
+        def run_scripted_sequence(seed):
+            self.request("POST", "/api/live/init", {"source": "campus", "seed": seed, "randomFaults": True})
+            self.request("POST", "/api/live/fault", {"type": "congestion_spike", "a": "Core_R1", "b": "Dist_SW1", "penalty": 60})
+            self.request("POST", "/api/live/fault", {"type": "flapping_link", "a": "Core_R2", "b": "Dist_SW1"})
+            self.request("POST", "/api/live/fault", {"type": "device_crash", "name": "Dorm_SW"})
+            for _ in range(5):
+                _, _, b = self.request("POST", "/api/live/control", {"action": "step"})
+            return json.loads(b)
+
+        run1 = run_scripted_sequence(777)
+        run2 = run_scripted_sequence(777)
+
+        self.assertEqual(run1["alerts"], run2["alerts"])
+        self.assertEqual(run1["metrics"], run2["metrics"])
+        self.assertEqual(run1["dsaEvents"], run2["dsaEvents"])
+        self.assertGreaterEqual(len(run1["alerts"]), 2)
+
+    def test_15_live_campus_demo_and_backup_survival(self):
+        status, _, body = self.request("POST", "/api/live/campus-demo")
+        self.assertEqual(status, 200)
+        res = json.loads(body)
+        self.assertTrue(res["ok"])
+        comp = res["comparison"]
+        self.assertGreater(comp["before"]["unreachableCount"], 0)
+        self.assertFalse(comp["before"]["routeAlive"])
+        self.assertEqual(comp["after"]["unreachableCount"], 0)
+        self.assertTrue(comp["after"]["routeAlive"])
+        self.assertIn("Core_R2", comp["after"]["routePath"])
+        self.assertNotIn("Core_R1", comp["after"]["routePath"])
+        self.assertGreater(res["metrics"]["avgLatencyMs"], 10.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,8 +10,14 @@ Graph* graph_create(int initial_capacity) {
     if (!g) return NULL;
     g->num_vertices = 0;
     g->capacity = initial_capacity;
-    g->vertices = (Vertex*)calloc(g->capacity, sizeof(Vertex));
+    g->vertices = (Vertex*)calloc((size_t)g->capacity, sizeof(Vertex));
     if (!g->vertices) {
+        free(g);
+        return NULL;
+    }
+    g->name_map = ht_create(initial_capacity * 2 + 1);
+    if (!g->name_map) {
+        free(g->vertices);
         free(g);
         return NULL;
     }
@@ -28,18 +34,37 @@ void graph_free(Graph* g) {
             curr = next;
         }
     }
+    ht_free(g->name_map);
     free(g->vertices);
     free(g);
 }
 
-int graph_find_vertex(const Graph* g, const char* name) {
-    if (!g || !name) return -1;
-    for (int i = 0; i < g->num_vertices; i++) {
-        if (strcmp(g->vertices[i].name, name) == 0) {
-            return i;
-        }
+int graph_find_vertex_with_stats(const Graph* g, const char* name, int* out_bucket, int* out_steps) {
+    if (!g || !name || !g->name_map) {
+        if (out_bucket) *out_bucket = -1;
+        if (out_steps) *out_steps = 0;
+        return -1;
     }
-    return -1;
+    return ht_lookup(g->name_map, name, out_bucket, out_steps);
+}
+
+int graph_find_vertex(const Graph* g, const char* name) {
+    return graph_find_vertex_with_stats(g, name, NULL, NULL);
+}
+
+static void graph_rehash_if_needed(Graph* g) {
+    if (!g || !g->name_map) return;
+    if (g->num_vertices * 4 < g->name_map->bucket_count * 3) return;
+
+    int new_buckets = g->name_map->bucket_count * 2 + 1;
+    HashTable* next_ht = ht_create(new_buckets);
+    if (!next_ht) return;
+
+    for (int i = 0; i < g->num_vertices; i++) {
+        ht_insert(next_ht, g->vertices[i].name, g->vertices[i].id);
+    }
+    ht_free(g->name_map);
+    g->name_map = next_ht;
 }
 
 int graph_add_vertex(Graph* g, const char* name) {
@@ -49,9 +74,9 @@ int graph_add_vertex(Graph* g, const char* name) {
 
     if (g->num_vertices >= g->capacity) {
         int new_cap = g->capacity * 2;
-        Vertex* nv = (Vertex*)realloc(g->vertices, sizeof(Vertex) * new_cap);
+        Vertex* nv = (Vertex*)realloc(g->vertices, sizeof(Vertex) * (size_t)new_cap);
         if (!nv) return -1;
-        memset(nv + g->capacity, 0, sizeof(Vertex) * (new_cap - g->capacity));
+        memset(nv + g->capacity, 0, sizeof(Vertex) * (size_t)(new_cap - g->capacity));
         g->vertices = nv;
         g->capacity = new_cap;
     }
@@ -60,10 +85,26 @@ int graph_add_vertex(Graph* g, const char* name) {
     g->vertices[id].id = id;
     strncpy(g->vertices[id].name, name, MAX_NAME_LEN - 1);
     g->vertices[id].name[MAX_NAME_LEN - 1] = '\0';
+    strncpy(g->vertices[id].type, "router", MAX_TYPE_LEN - 1);
+    g->vertices[id].type[MAX_TYPE_LEN - 1] = '\0';
+    g->vertices[id].is_monitor = false;
     g->vertices[id].degree = 0;
     g->vertices[id].head = NULL;
     g->vertices[id].active = true;
+
+    ht_insert(g->name_map, g->vertices[id].name, id);
+    graph_rehash_if_needed(g);
     return id;
+}
+
+void graph_set_vertex_meta(Graph* g, const char* name, const char* type, bool is_monitor) {
+    int id = graph_find_vertex(g, name);
+    if (id < 0) return;
+    if (type && type[0] != '\0') {
+        strncpy(g->vertices[id].type, type, MAX_TYPE_LEN - 1);
+        g->vertices[id].type[MAX_TYPE_LEN - 1] = '\0';
+    }
+    g->vertices[id].is_monitor = is_monitor;
 }
 
 bool graph_has_edge(const Graph* g, int u, int v) {
@@ -76,17 +117,20 @@ bool graph_has_edge(const Graph* g, int u, int v) {
     return false;
 }
 
-static void add_half_edge(Graph* g, int from, int to, int cost) {
+static void add_half_edge(Graph* g, int from, int to, int cost, int base_latency, int jitter, int capacity) {
     EdgeNode* node = (EdgeNode*)malloc(sizeof(EdgeNode));
     node->to = to;
     node->cost = cost;
+    node->base_latency = base_latency;
+    node->jitter = jitter;
+    node->capacity = capacity;
     node->active = true;
     node->next = g->vertices[from].head;
     g->vertices[from].head = node;
     g->vertices[from].degree++;
 }
 
-bool graph_add_edge(Graph* g, const char* name_a, const char* name_b, int cost) {
+bool graph_add_edge_full(Graph* g, const char* name_a, const char* name_b, int cost, int base_latency, int jitter, int capacity) {
     if (!g || !name_a || !name_b) return false;
     if (strcmp(name_a, name_b) == 0) return false; // no self loops
 
@@ -98,12 +142,19 @@ bool graph_add_edge(Graph* g, const char* name_a, const char* name_b, int cost) 
     EdgeNode* curr = g->vertices[u].head;
     while (curr) {
         if (curr->to == v) {
-            // Update cost if already exists
             curr->cost = cost;
-            // Also update reverse
+            curr->base_latency = base_latency;
+            curr->jitter = jitter;
+            curr->capacity = capacity;
             EdgeNode* r = g->vertices[v].head;
             while (r) {
-                if (r->to == u) { r->cost = cost; break; }
+                if (r->to == u) {
+                    r->cost = cost;
+                    r->base_latency = base_latency;
+                    r->jitter = jitter;
+                    r->capacity = capacity;
+                    break;
+                }
                 r = r->next;
             }
             return true;
@@ -111,9 +162,13 @@ bool graph_add_edge(Graph* g, const char* name_a, const char* name_b, int cost) 
         curr = curr->next;
     }
 
-    add_half_edge(g, u, v, cost);
-    add_half_edge(g, v, u, cost);
+    add_half_edge(g, u, v, cost, base_latency, jitter, capacity);
+    add_half_edge(g, v, u, cost, base_latency, jitter, capacity);
     return true;
+}
+
+bool graph_add_edge(Graph* g, const char* name_a, const char* name_b, int cost) {
+    return graph_add_edge_full(g, name_a, name_b, cost, cost, 0, 100);
 }
 
 bool graph_remove_edge(Graph* g, const char* name_a, const char* name_b) {
@@ -228,23 +283,43 @@ Graph* graph_load_from_file(const char* filepath) {
             continue;
         }
 
-        // Check for DEVICE <name>
+        // Check for DEVICE <name> [type=...] [role=monitor]
         if (strncmp(trimmed, "DEVICE", 6) == 0 && isspace((unsigned char)trimmed[6])) {
             char name[64];
             if (sscanf(trimmed + 6, "%63s", name) == 1) {
                 graph_add_vertex(g, name);
+                char dtype[MAX_TYPE_LEN] = "router";
+                bool is_mon = false;
+                char* tok = strstr(trimmed, "type=");
+                if (tok) {
+                    sscanf(tok + 5, "%15s", dtype);
+                }
+                char* rtok = strstr(trimmed, "role=monitor");
+                if (rtok) {
+                    is_mon = true;
+                }
+                if (tok || rtok) {
+                    graph_set_vertex_meta(g, name, dtype, is_mon);
+                }
             }
             continue;
         }
 
-        // Check for LINK <a> <b> <cost>
+        // Check for LINK <a> <b> <cost> [lat=...] [jit=...] [cap=...]
         if (strncmp(trimmed, "LINK", 4) == 0 && isspace((unsigned char)trimmed[4])) {
             char a[64], b[64];
             int cost = 1;
             int n = sscanf(trimmed + 4, "%63s %63s %d", a, b, &cost);
             if (n >= 2) {
                 if (n == 2) cost = 1;
-                graph_add_edge(g, a, b, cost);
+                int lat = cost, jit = 0, cap = 100;
+                char* lt = strstr(trimmed, "lat=");
+                if (lt) sscanf(lt + 4, "%d", &lat);
+                char* jt = strstr(trimmed, "jit=");
+                if (jt) sscanf(jt + 4, "%d", &jit);
+                char* ct = strstr(trimmed, "cap=");
+                if (ct) sscanf(ct + 4, "%d", &cap);
+                graph_add_edge_full(g, a, b, cost, lat, jit, cap);
             }
             continue;
         }

@@ -861,10 +861,10 @@ body.dock-collapsed .workspace-layout {
 }
 
 .legend-body {
-  padding: 4px 10px 8px;
+  padding: 4px 10px 7px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   border-top: 1px solid var(--rule-hairline);
 }
 
@@ -875,8 +875,8 @@ body.dock-collapsed .workspace-layout {
 .legend-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
+  gap: 7px;
+  font-size: 11px;
   color: var(--color-ink);
 }
 
@@ -1626,6 +1626,266 @@ body.dock-collapsed .toast-container {
     max-width: 360px;
     box-shadow: var(--shadow-floating);
   }
+}
+
+/* ==========================================================================
+   9. Simulated Network (Live Mode), Alerts & DSA Inspector
+   ========================================================================== */
+.live-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  background-color: var(--bg-sheet);
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--border-radius);
+  margin-bottom: 4px;
+}
+
+.live-badge {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent-focus);
+}
+
+.live-tick-readout {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+}
+
+.btn-sm-h {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+
+.weak-warnings-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--color-ink-muted);
+}
+
+.weak-warning-item {
+  padding: 4px 6px;
+  border-left: 3px solid var(--accent-highlight);
+  background-color: var(--bg-sheet);
+  color: var(--color-ink);
+  border-radius: 0 3px 3px 0;
+}
+
+.live-metrics-col {
+  width: 390px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--rule-hairline);
+  padding-right: 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.metric-card {
+  background-color: var(--bg-sheet);
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--border-radius);
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.metric-label {
+  font-size: 10px;
+  color: var(--color-ink-muted);
+  white-space: nowrap;
+}
+
+.metric-val {
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink);
+}
+
+.metric-formula-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--color-ink-muted);
+}
+
+.live-alerts-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.alerts-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.alert-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  background-color: var(--bg-control);
+  border: 1px solid var(--rule-hairline);
+  border-left-width: 4px;
+  border-radius: var(--border-radius);
+  font-size: 12px;
+}
+
+.alert-row.sev-4 { border-left-color: var(--accent-danger); }
+.alert-row.sev-3 { border-left-color: var(--accent-highlight); }
+.alert-row.sev-2 { border-left-color: var(--accent-focus); }
+
+.alert-sev-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background-color: var(--bg-sheet);
+  border: 1px solid var(--rule-hairline);
+  flex-shrink: 0;
+}
+
+.alert-tick {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-muted);
+  flex-shrink: 0;
+}
+
+.alert-msg {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-ink);
+}
+
+.dsa-events-col {
+  width: 310px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--rule-hairline);
+  padding-right: 14px;
+  display: flex;
+  flex-direction: column;
+}
+
+.dsa-step-controls {
+  display: flex;
+  gap: 4px;
+}
+
+.dsa-event-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dsa-event-btn {
+  text-align: left;
+  padding: 4px 8px;
+  background-color: var(--bg-control);
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--border-radius);
+  font-size: 11px;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.dsa-event-btn.active {
+  border-color: var(--color-ink);
+  background-color: var(--bg-panel-hover);
+  font-weight: 600;
+}
+
+.dsa-detail-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dsa-detail-why {
+  font-size: 12px;
+  color: var(--color-ink-muted);
+  margin-bottom: 4px;
+}
+
+.dsa-detail-state {
+  flex: 1;
+  overflow: auto;
+  background-color: var(--bg-control);
+  border: 1px solid var(--rule-hairline);
+  border-radius: var(--border-radius);
+  padding: 6px 8px;
+  font-family: monospace;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.inspector-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+/* Live Hover Tooltip */
+.live-hover-tooltip {
+  position: absolute;
+  pointer-events: none;
+  z-index: 45;
+  background-color: var(--bg-panel);
+  color: var(--color-ink);
+  border: 1px solid var(--color-ink);
+  border-radius: var(--border-radius);
+  box-shadow: var(--shadow-floating);
+  padding: 6px 9px;
+  font-size: 11px;
+  line-height: 1.35;
+  max-width: 240px;
+}
+
+.live-hover-tooltip .tip-title {
+  font-weight: 700;
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+
+.live-hover-tooltip .tip-meta {
+  color: var(--color-ink-muted);
 }
 
 /* Reduced Motion Respect */

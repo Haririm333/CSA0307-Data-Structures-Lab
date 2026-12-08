@@ -1,0 +1,38 @@
+# Campus Network Topology (Demo Scenario)
+# Redundant Core Ring + Two Single-Point-of-Failure Branches (Eng_SW, Dorm_SW)
+
+DEVICE Monitor_NOC type=monitor role=monitor
+DEVICE Core_R1 type=router
+DEVICE Core_R2 type=router
+DEVICE Dist_SW1 type=switch
+DEVICE App_Server type=server
+DEVICE Auth_Server type=server
+DEVICE Eng_SW type=switch
+DEVICE Eng_AP type=access_point
+DEVICE Eng_PC1 type=pc
+DEVICE Eng_PC2 type=pc
+DEVICE Dorm_SW type=switch
+DEVICE Dorm_AP type=access_point
+DEVICE Dorm_PC1 type=pc
+
+# Redundant Core & Data Center Section (no single point of failure inside core)
+LINK Monitor_NOC Core_R1 2 lat=2 jit=0 cap=1000
+LINK Monitor_NOC Core_R2 3 lat=3 jit=0 cap=1000
+LINK Core_R1 Core_R2 2 lat=2 jit=1 cap=1000
+LINK Core_R1 Dist_SW1 3 lat=3 jit=1 cap=500
+LINK Core_R2 Dist_SW1 4 lat=4 jit=1 cap=500
+LINK Dist_SW1 App_Server 2 lat=2 jit=0 cap=1000
+LINK Core_R2 App_Server 5 lat=5 jit=1 cap=1000
+LINK Core_R1 Auth_Server 3 lat=3 jit=0 cap=1000
+LINK Dist_SW1 Auth_Server 4 lat=4 jit=1 cap=1000
+
+# Single Point of Failure #1: Engineering Wing
+LINK Core_R1 Eng_SW 5 lat=5 jit=1 cap=200
+LINK Eng_SW Eng_AP 3 lat=3 jit=2 cap=100
+LINK Eng_AP Eng_PC1 4 lat=4 jit=2 cap=100
+LINK Eng_SW Eng_PC2 3 lat=3 jit=1 cap=100
+
+# Single Point of Failure #2: Dormitory Wing
+LINK Dist_SW1 Dorm_SW 6 lat=6 jit=2 cap=200
+LINK Dorm_SW Dorm_AP 4 lat=4 jit=2 cap=100
+LINK Dorm_AP Dorm_PC1 5 lat=5 jit=3 cap=50

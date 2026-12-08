@@ -70,6 +70,19 @@
     bridges: [],          // [{ a, b }]
     articulationPoints: [], // [name, ...]
     simulatedFailure: null, // { type: 'link'|'device', target: ... }
+
+    // Live Mode ("Simulated network")
+    liveAvailable: true,
+    liveState: null,
+    liveViewMode: 'observed', // 'observed' | 'actual'
+    livePollTimer: null,
+    livePacketAnimId: null,
+    livePacketPhase: 0,
+    liveGroups: [],           // [{ label, x, y, w, h }]
+    liveEdgeGeometry: new Map(), // "a:b" -> { cpX, cpY, costX, costY, tickX, tickY, nx, ny, isCurved }
+    liveHovered: null,        // { type: 'node'|'edge', data, sx, sy }
+    dsaInspectorPaused: false,
+    dsaSelectedSeq: null,
   };
 
   // --- DOM Elements ---
@@ -196,6 +209,64 @@
     btnCancelImport: document.getElementById('btn-cancel-import'),
     btnSubmitImport: document.getElementById('btn-submit-import'),
     toastContainer: document.getElementById('toast-container'),
+
+    // Live Mode ("Simulated network") & Bottom Dock Tabs
+    tabLiveMonitor: document.getElementById('tab-live-monitor'),
+    tabDsaInspector: document.getElementById('tab-dsa-inspector'),
+    contentLiveMonitor: document.getElementById('content-live-monitor'),
+    contentDsaInspector: document.getElementById('content-dsa-inspector'),
+
+    liveTickReadout: document.getElementById('live-tick-readout'),
+    liveLocalNotice: document.getElementById('live-local-notice'),
+    btnLiveCampusDemo: document.getElementById('btn-live-campus-demo'),
+    btnLiveLoadCampus: document.getElementById('btn-live-load-campus'),
+    btnLiveUseBuild: document.getElementById('btn-live-use-build'),
+    btnLiveResetLayout: document.getElementById('btn-live-reset-layout'),
+    liveHoverTooltip: document.getElementById('live-hover-tooltip'),
+    legendBodyStatic: document.getElementById('legend-body'),
+    legendBodyLive: document.getElementById('legend-body-live'),
+    btnLiveStart: document.getElementById('btn-live-start'),
+    btnLivePause: document.getElementById('btn-live-pause'),
+    btnLiveStep: document.getElementById('btn-live-step'),
+    btnLiveReset: document.getElementById('btn-live-reset'),
+    liveSeed: document.getElementById('live-seed'),
+    liveSpeed: document.getElementById('live-speed'),
+    liveSpeedLabel: document.getElementById('live-speed-label'),
+    liveRandomFaults: document.getElementById('live-random-faults'),
+    liveFlowSrc: document.getElementById('live-flow-src'),
+    liveFlowDst: document.getElementById('live-flow-dst'),
+    liveFaultType: document.getElementById('live-fault-type'),
+    liveFaultLinkWrap: document.getElementById('live-fault-link-wrap'),
+    liveFaultDeviceWrap: document.getElementById('live-fault-device-wrap'),
+    liveFaultLink: document.getElementById('live-fault-link'),
+    liveFaultDevice: document.getElementById('live-fault-device'),
+    btnLiveInjectFault: document.getElementById('btn-live-inject-fault'),
+    btnLiveRepairAll: document.getElementById('btn-live-repair-all'),
+    liveBackupA: document.getElementById('live-backup-a'),
+    liveBackupB: document.getElementById('live-backup-b'),
+    liveBackupLat: document.getElementById('live-backup-lat'),
+    btnLiveAddBackup: document.getElementById('btn-live-add-backup'),
+    btnLiveReplay: document.getElementById('btn-live-replay'),
+    liveComparisonBox: document.getElementById('live-comparison-box'),
+    liveWeakWarnings: document.getElementById('live-weak-warnings'),
+
+    metricUptime: document.getElementById('metric-uptime'),
+    metricLoss: document.getElementById('metric-loss'),
+    metricLatency: document.getElementById('metric-latency'),
+    metricDetect: document.getElementById('metric-detect'),
+    metricRecover: document.getElementById('metric-recover'),
+    liveRouteSummary: document.getElementById('live-route-summary'),
+    liveAlertCount: document.getElementById('live-alert-count'),
+    liveAlertsList: document.getElementById('live-alerts-list'),
+
+    dsaEventList: document.getElementById('dsa-event-list'),
+    dsaDetailAlgo: document.getElementById('dsa-detail-algo'),
+    dsaDetailComplexity: document.getElementById('dsa-detail-complexity'),
+    dsaDetailWhy: document.getElementById('dsa-detail-why'),
+    dsaDetailState: document.getElementById('dsa-detail-state'),
+    btnDsaPause: document.getElementById('btn-dsa-pause'),
+    btnDsaPrev: document.getElementById('btn-dsa-prev'),
+    btnDsaNext: document.getElementById('btn-dsa-next'),
   };
 
   // --- Safe DOM Creation (Strict XSS Free) ---
@@ -444,6 +515,7 @@
 
   // --- Physics & Force-Directed Layout (Hand-Written) ---
   function startSimulation() {
+    if (state.activeTask === 'live') return;
     state.alpha = 1.0;
     if (state.simulationRunning) return;
     state.simulationRunning = true;
@@ -451,7 +523,7 @@
   }
 
   function simulationTick() {
-    if (!state.simulationRunning || state.alpha < 0.008) {
+    if (state.activeTask === 'live' || !state.simulationRunning || state.alpha < 0.008) {
       state.simulationRunning = false;
       render();
       return;
@@ -570,6 +642,10 @@
     const dpr = window.devicePixelRatio || 1;
     el.canvas.width = Math.round(rect.width * dpr);
     el.canvas.height = Math.round(rect.height * dpr);
+    if (state.activeTask === 'live' && state.liveState && state.devices.length > 0) {
+      autoFitGraph();
+      return;
+    }
     render();
   }
   window.addEventListener('resize', resizeCanvas);
@@ -642,244 +718,241 @@
       const nodeMap = new Map();
       state.devices.forEach(d => nodeMap.set(d.name, d));
 
-      const isRouteActive = state.shortestPathResult && state.shortestPathResult.reachable;
-      const routeEdgeSet = new Set();
-      if (isRouteActive) {
-        (state.shortestPathResult.edges || []).forEach(e => {
-          routeEdgeSet.add(`${e.a}:${e.b}`);
-          routeEdgeSet.add(`${e.b}:${e.a}`);
+      const isLive = state.activeTask === 'live' && state.liveState;
+      if (isLive) {
+        renderLiveCanvas(ctx, {
+          isDark, bgSheet, inkColor, inkMuted, ruleHairline, ruleHalo,
+          accentDanger, accentFocus
+        }, nodeMap);
+      } else {
+        const isRouteActive = state.shortestPathResult && state.shortestPathResult.reachable;
+        const routeEdgeSet = new Set();
+        if (isRouteActive) {
+          (state.shortestPathResult.edges || []).forEach(e => {
+            routeEdgeSet.add(`${e.a}:${e.b}`);
+            routeEdgeSet.add(`${e.b}:${e.a}`);
+          });
+        }
+
+        // --- Draw Lines (Edges) ---
+        state.links.forEach(l => {
+          const u = nodeMap.get(l.a);
+          const v = nodeMap.get(l.b);
+          if (!u || !v || !Number.isFinite(u.x) || !Number.isFinite(u.y) || !Number.isFinite(v.x) || !Number.isFinite(v.y)) return;
+
+          const isRoute = routeEdgeSet.has(`${l.a}:${l.b}`);
+          const isFailed = state.simulatedFailure && state.simulatedFailure.type === 'link' &&
+            ((state.simulatedFailure.a === l.a && state.simulatedFailure.b === l.b) ||
+             (state.simulatedFailure.a === l.b && state.simulatedFailure.b === l.a));
+          const isBridge = state.bridges.some(b => (b.a === l.a && b.b === l.b) || (b.a === l.b && b.b === l.a));
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(u.x, u.y);
+          ctx.lineTo(v.x, v.y);
+          ctx.lineCap = 'round';
+
+          if (isFailed) {
+            ctx.strokeStyle = accentDanger;
+            ctx.lineWidth = 6;
+            ctx.setLineDash([6, 6]);
+            ctx.globalAlpha = 0.35;
+          } else if (isRoute) {
+            ctx.strokeStyle = inkColor;
+            ctx.lineWidth = 8;
+            ctx.globalAlpha = 1.0;
+          } else if (isRouteActive) {
+            // Dim non-participating lines
+            ctx.strokeStyle = state.componentColorMap[l.a] || getComponentColor(0);
+            ctx.lineWidth = 6;
+            ctx.globalAlpha = 0.22;
+          } else if (isBridge) {
+            ctx.strokeStyle = accentDanger;
+            ctx.lineWidth = 7;
+            ctx.globalAlpha = 1.0;
+          } else {
+            ctx.strokeStyle = state.componentColorMap[l.a] || getComponentColor(0);
+            ctx.lineWidth = 6;
+            ctx.globalAlpha = 1.0;
+          }
+          ctx.stroke();
+          ctx.restore();
+
+          // Draw Single Track Bridge Crossbar Tick
+          const midX = (u.x + v.x) / 2;
+          const midY = (u.y + v.y) / 2;
+          const dx = v.x - u.x;
+          const dy = v.y - u.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const nx = -dy / len;
+          const ny = dx / len;
+
+          if (isBridge && !isFailed) {
+            ctx.save();
+            ctx.beginPath();
+            const tickLen = 13;
+            ctx.moveTo(midX - nx * tickLen, midY - ny * tickLen);
+            ctx.lineTo(midX + nx * tickLen, midY + ny * tickLen);
+            ctx.strokeStyle = inkColor;
+            ctx.lineWidth = 3.5;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Draw Tabular Cost Numeral with Paper Halo
+          const costX = midX - nx * 11;
+          const costY = midY - ny * 11;
+          ctx.save();
+          ctx.font = '600 12px Archivo, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.lineJoin = 'round';
+
+          ctx.strokeStyle = ruleHalo;
+          ctx.lineWidth = 4;
+          ctx.strokeText(String(l.cost), costX, costY);
+
+          ctx.fillStyle = inkColor;
+          ctx.fillText(String(l.cost), costX, costY);
+          ctx.restore();
+        });
+
+        // --- Draw Stations (Nodes) ---
+        const routeNodeSet = new Set(isRouteActive ? (state.shortestPathResult.path || []) : []);
+
+        state.devices.forEach(d => {
+          if (!Number.isFinite(d.x) || !Number.isFinite(d.y)) return;
+          const isSelected = state.selectedElement && state.selectedElement.type === 'node' && state.selectedElement.data.name === d.name;
+          const isCritical = state.articulationPoints.includes(d.name);
+          const isIsolated = d.degree === 0;
+          const isVisited = (state.traversalActive && state.traversalSteps.slice(0, state.traversalStepIndex + 1).some(s => s.visit === d.name)) ||
+                            routeNodeSet.has(d.name);
+          const isCurrent = state.currentVisitedNode === d.name;
+          const isFailed = state.simulatedFailure && state.simulatedFailure.type === 'device' && state.simulatedFailure.name === d.name;
+
+          if (isCritical) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(d.x, d.y, 24, 0, 2 * Math.PI);
+            ctx.strokeStyle = inkColor;
+            ctx.lineWidth = 2.5;
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          if (isCurrent) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(d.x, d.y, 22, 0, 2 * Math.PI);
+            ctx.strokeStyle = accentFocus;
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(d.x, d.y, 16, 0, 2 * Math.PI);
+
+          if (isFailed) {
+            ctx.fillStyle = bgSheet;
+            ctx.strokeStyle = accentDanger;
+            ctx.lineWidth = 2.5;
+            ctx.stroke();
+          } else if (isVisited) {
+            ctx.fillStyle = inkColor;
+            ctx.strokeStyle = inkColor;
+            ctx.lineWidth = 3;
+            ctx.fill();
+            ctx.stroke();
+          } else if (isIsolated) {
+            ctx.fillStyle = 'transparent';
+            ctx.strokeStyle = inkMuted;
+            ctx.lineWidth = 2;
+            ctx.setLineDash([3, 3]);
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.strokeStyle = isSelected ? accentFocus : inkColor;
+            ctx.lineWidth = 3;
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          if (isFailed) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(d.x - 9, d.y - 9);
+            ctx.lineTo(d.x + 9, d.y + 9);
+            ctx.moveTo(d.x - 9, d.y + 9);
+            ctx.lineTo(d.x + 9, d.y - 9);
+            ctx.strokeStyle = accentDanger;
+            ctx.lineWidth = 2.5;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          if (state.queuePositions[d.name] && !isVisited) {
+            const badgeX = d.x + 13;
+            const badgeY = d.y - 13;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(badgeX, badgeY, 7.5, 0, 2 * Math.PI);
+            ctx.fillStyle = bgSheet;
+            ctx.strokeStyle = inkColor;
+            ctx.lineWidth = 1.5;
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.font = '700 10px Archivo, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = inkColor;
+            ctx.fillText(String(state.queuePositions[d.name]), badgeX, badgeY);
+            ctx.restore();
+          }
+
+          if (isRouteActive && state.pathCumulativeCosts[d.name] !== undefined) {
+            const badgeW = 28;
+            const badgeH = 15;
+            const bx = d.x - badgeW / 2;
+            const by = d.y + 18;
+
+            ctx.save();
+            ctx.fillStyle = inkColor;
+            ctx.beginPath();
+            ctx.roundRect ? ctx.roundRect(bx, by, badgeW, badgeH, 3) : ctx.rect(bx, by, badgeW, badgeH);
+            ctx.fill();
+
+            ctx.font = '700 11px Archivo, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = isDark ? '#14181F' : '#FFFFFF';
+            ctx.fillText(String(state.pathCumulativeCosts[d.name]), d.x, by + badgeH / 2);
+            ctx.restore();
+          }
+
+          ctx.save();
+          ctx.font = '500 14px Archivo, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.lineJoin = 'round';
+
+          const labelX = d.x + 21;
+          const labelY = d.y + 5;
+
+          ctx.strokeStyle = ruleHalo;
+          ctx.lineWidth = 4;
+          ctx.strokeText(d.name, labelX, labelY);
+
+          ctx.fillStyle = isIsolated ? inkMuted : inkColor;
+          ctx.fillText(d.name, labelX, labelY);
+          ctx.restore();
         });
       }
-
-      // --- Draw Lines (Edges) ---
-      state.links.forEach(l => {
-        const u = nodeMap.get(l.a);
-        const v = nodeMap.get(l.b);
-        if (!u || !v || !Number.isFinite(u.x) || !Number.isFinite(u.y) || !Number.isFinite(v.x) || !Number.isFinite(v.y)) return;
-
-        const isRoute = routeEdgeSet.has(`${l.a}:${l.b}`);
-        const isFailed = state.simulatedFailure && state.simulatedFailure.type === 'link' &&
-          ((state.simulatedFailure.a === l.a && state.simulatedFailure.b === l.b) ||
-           (state.simulatedFailure.a === l.b && state.simulatedFailure.b === l.a));
-        const isBridge = state.bridges.some(b => (b.a === l.a && b.b === l.b) || (b.a === l.b && b.b === l.a));
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(u.x, u.y);
-        ctx.lineTo(v.x, v.y);
-        ctx.lineCap = 'round';
-
-        if (isFailed) {
-          ctx.strokeStyle = accentDanger;
-          ctx.lineWidth = 6;
-          ctx.setLineDash([6, 6]);
-          ctx.globalAlpha = 0.35;
-        } else if (isRoute) {
-          ctx.strokeStyle = inkColor;
-          ctx.lineWidth = 8;
-          ctx.globalAlpha = 1.0;
-        } else if (isRouteActive) {
-          // Dim non-participating lines
-          ctx.strokeStyle = state.componentColorMap[l.a] || getComponentColor(0);
-          ctx.lineWidth = 6;
-          ctx.globalAlpha = 0.22;
-        } else if (isBridge) {
-          ctx.strokeStyle = accentDanger;
-          ctx.lineWidth = 7;
-          ctx.globalAlpha = 1.0;
-        } else {
-          ctx.strokeStyle = state.componentColorMap[l.a] || getComponentColor(0);
-          ctx.lineWidth = 6;
-          ctx.globalAlpha = 1.0;
-        }
-        ctx.stroke();
-        ctx.restore();
-
-        // Draw Single Track Bridge Crossbar Tick
-        const midX = (u.x + v.x) / 2;
-        const midY = (u.y + v.y) / 2;
-        const dx = v.x - u.x;
-        const dy = v.y - u.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const nx = -dy / len;
-        const ny = dx / len;
-
-        if (isBridge && !isFailed) {
-          ctx.save();
-          ctx.beginPath();
-          const tickLen = 13;
-          ctx.moveTo(midX - nx * tickLen, midY - ny * tickLen);
-          ctx.lineTo(midX + nx * tickLen, midY + ny * tickLen);
-          ctx.strokeStyle = inkColor;
-          ctx.lineWidth = 3.5;
-          ctx.lineCap = 'round';
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        // Draw Tabular Cost Numeral with Paper Halo
-        const costX = midX - nx * 11;
-        const costY = midY - ny * 11;
-        ctx.save();
-        ctx.font = '600 12px Archivo, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.lineJoin = 'round';
-
-        // Halo
-        ctx.strokeStyle = ruleHalo;
-        ctx.lineWidth = 4;
-        ctx.strokeText(String(l.cost), costX, costY);
-
-        // Ink Text
-        ctx.fillStyle = inkColor;
-        ctx.fillText(String(l.cost), costX, costY);
-        ctx.restore();
-      });
-
-      // --- Draw Stations (Nodes) ---
-      const routeNodeSet = new Set(isRouteActive ? (state.shortestPathResult.path || []) : []);
-
-      state.devices.forEach(d => {
-        if (!Number.isFinite(d.x) || !Number.isFinite(d.y)) return;
-        const isSelected = state.selectedElement && state.selectedElement.type === 'node' && state.selectedElement.data.name === d.name;
-        const isCritical = state.articulationPoints.includes(d.name);
-        const isIsolated = d.degree === 0;
-        const isVisited = (state.traversalActive && state.traversalSteps.slice(0, state.traversalStepIndex + 1).some(s => s.visit === d.name)) ||
-                          routeNodeSet.has(d.name);
-        const isCurrent = state.currentVisitedNode === d.name;
-        const isFailed = state.simulatedFailure && state.simulatedFailure.type === 'device' && state.simulatedFailure.name === d.name;
-
-        // 1. Interchange Outer Ring (Cut Vertex)
-        if (isCritical) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(d.x, d.y, 24, 0, 2 * Math.PI);
-          ctx.strokeStyle = inkColor;
-          ctx.lineWidth = 2.5;
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        // 2. Traversal Active Beacon Ring
-        if (isCurrent) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(d.x, d.y, 22, 0, 2 * Math.PI);
-          ctx.strokeStyle = accentFocus;
-          ctx.lineWidth = 3;
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        // 3. Station Disc (White circle with ink outline, or solid ink if visited)
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(d.x, d.y, 16, 0, 2 * Math.PI);
-
-        if (isFailed) {
-          ctx.fillStyle = bgSheet;
-          ctx.strokeStyle = accentDanger;
-          ctx.lineWidth = 2.5;
-          ctx.stroke();
-        } else if (isVisited) {
-          ctx.fillStyle = inkColor;
-          ctx.strokeStyle = inkColor;
-          ctx.lineWidth = 3;
-          ctx.fill();
-          ctx.stroke();
-        } else if (isIsolated) {
-          ctx.fillStyle = 'transparent';
-          ctx.strokeStyle = inkMuted;
-          ctx.lineWidth = 2;
-          ctx.setLineDash([3, 3]);
-          ctx.stroke();
-        } else {
-          ctx.fillStyle = '#FFFFFF';
-          ctx.strokeStyle = isSelected ? accentFocus : inkColor;
-          ctx.lineWidth = 3;
-          ctx.fill();
-          ctx.stroke();
-        }
-        ctx.restore();
-
-        // 4. Closed Station Cross Mark
-        if (isFailed) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.moveTo(d.x - 9, d.y - 9);
-          ctx.lineTo(d.x + 9, d.y + 9);
-          ctx.moveTo(d.x - 9, d.y + 9);
-          ctx.lineTo(d.x + 9, d.y - 9);
-          ctx.strokeStyle = accentDanger;
-          ctx.lineWidth = 2.5;
-          ctx.lineCap = 'round';
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        // 5. In-Queue Position Badge
-        if (state.queuePositions[d.name] && !isVisited) {
-          const badgeX = d.x + 13;
-          const badgeY = d.y - 13;
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(badgeX, badgeY, 7.5, 0, 2 * Math.PI);
-          ctx.fillStyle = bgSheet;
-          ctx.strokeStyle = inkColor;
-          ctx.lineWidth = 1.5;
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.font = '700 10px Archivo, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = inkColor;
-          ctx.fillText(String(state.queuePositions[d.name]), badgeX, badgeY);
-          ctx.restore();
-        }
-
-        // 6. Cumulative Route Distance Badge
-        if (isRouteActive && state.pathCumulativeCosts[d.name] !== undefined) {
-          const badgeW = 28;
-          const badgeH = 15;
-          const bx = d.x - badgeW / 2;
-          const by = d.y + 18;
-
-          ctx.save();
-          ctx.fillStyle = inkColor;
-          ctx.beginPath();
-          ctx.roundRect ? ctx.roundRect(bx, by, badgeW, badgeH, 3) : ctx.rect(bx, by, badgeW, badgeH);
-          ctx.fill();
-
-          ctx.font = '700 11px Archivo, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = isDark ? '#14181F' : '#FFFFFF';
-          ctx.fillText(String(state.pathCumulativeCosts[d.name]), d.x, by + badgeH / 2);
-          ctx.restore();
-        }
-
-        // 7. Station Label with Paper Halo
-        ctx.save();
-        ctx.font = '500 14px Archivo, sans-serif';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.lineJoin = 'round';
-
-        const labelX = d.x + 21;
-        const labelY = d.y + 5;
-
-        // Halo
-        ctx.strokeStyle = ruleHalo;
-        ctx.lineWidth = 4;
-        ctx.strokeText(d.name, labelX, labelY);
-
-        // Ink Text
-        ctx.fillStyle = isIsolated ? inkMuted : inkColor;
-        ctx.fillText(d.name, labelX, labelY);
-        ctx.restore();
-      });
 
       // --- Drag-to-Link Preview Line ---
       if (state.dragLinkSource && state.dragLinkTargetPos) {
@@ -908,15 +981,28 @@
   // --- Auto-Fit Layout ---
   function autoFitGraph() {
     if (state.devices.length === 0) return;
+    const isLive = state.activeTask === 'live';
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+
     state.devices.forEach(d => {
       if (Number.isFinite(d.x) && Number.isFinite(d.y)) {
-        if (d.x < minX) minX = d.x;
-        if (d.x > maxX) maxX = d.x;
-        if (d.y < minY) minY = d.y;
-        if (d.y > maxY) maxY = d.y;
+        const extraX = isLive ? 60 : 30;
+        const extraBottom = isLive ? 55 : 25;
+        if (d.x - extraX < minX) minX = d.x - extraX;
+        if (d.x + extraX > maxX) maxX = d.x + extraX;
+        if (d.y - 32 < minY) minY = d.y - 32;
+        if (d.y + extraBottom > maxY) maxY = d.y + extraBottom;
       }
     });
+
+    if (isLive && state.liveGroups && state.liveGroups.length > 0) {
+      state.liveGroups.forEach(g => {
+        if (g.x < minX) minX = g.x;
+        if (g.x + g.w > maxX) maxX = g.x + g.w;
+        if (g.y < minY) minY = g.y;
+        if (g.y + g.h > maxY) maxY = g.y + g.h;
+      });
+    }
 
     if (!Number.isFinite(minX) || !Number.isFinite(maxX) || minX > maxX) {
       state.panX = 0;
@@ -926,17 +1012,32 @@
       return;
     }
 
-    const pad = 90;
-    const bboxW = Math.max(120, (maxX - minX) + pad * 2);
-    const bboxH = Math.max(120, (maxY - minY) + pad * 2);
     const rect = el.canvasArea.getBoundingClientRect();
     const svgW = rect.width || 800;
     const svgH = rect.height || 600;
 
-    const scale = Math.min(1.6, Math.max(0.3, Math.min(svgW / bboxW, svgH / bboxH)));
+    let availLeft = 24, availRight = 24, availTop = 24, availBottom = 24;
+    if (isLive) {
+      const legendCollapsed = el.transitLegend && el.transitLegend.classList.contains('collapsed');
+      const legendRect = (!legendCollapsed && el.transitLegend) ? el.transitLegend.getBoundingClientRect() : null;
+      const legendW = legendRect ? legendRect.width : 0;
+      availLeft = (legendW > 40 && svgW > legendW + 380) ? (legendW + 28) : 28;
+      availRight = 28;
+      availTop = 52; // clear top-right floating tools bar
+      availBottom = 20;
+    } else {
+      availLeft = 70; availRight = 70; availTop = 70; availBottom = 70;
+    }
+
+    const availW = Math.max(200, svgW - availLeft - availRight);
+    const availH = Math.max(200, svgH - availTop - availBottom);
+    const bboxW = Math.max(120, (maxX - minX));
+    const bboxH = Math.max(120, (maxY - minY));
+
+    const scale = Math.min(isLive ? 1.15 : 1.6, Math.max(0.28, Math.min(availW / bboxW, availH / bboxH)));
     state.zoom = scale;
-    state.panX = svgW / 2 - ((minX + maxX) / 2) * scale;
-    state.panY = svgH / 2 - ((minY + maxY) / 2) * scale;
+    state.panX = availLeft + availW / 2 - ((minX + maxX) / 2) * scale;
+    state.panY = availTop + availH / 2 - ((minY + maxY) / 2) * scale;
     render();
   }
 
@@ -951,9 +1052,32 @@
     return null;
   }
 
+  function evalQuadBezier(p0x, p0y, cpx, cpy, p1x, p1y, t) {
+    const u = 1 - t;
+    return {
+      x: u * u * p0x + 2 * u * t * cpx + t * t * p1x,
+      y: u * u * p0y + 2 * u * t * cpy + t * t * p1y,
+    };
+  }
+
+  function pointToCurveDistance(px, py, x1, y1, cpx, ycp, x2, y2) {
+    let minDist = Infinity;
+    let prevX = x1, prevY = y1;
+    const steps = 16;
+    for (let s = 1; s <= steps; s++) {
+      const pt = evalQuadBezier(x1, y1, cpx, ycp, x2, y2, s / steps);
+      const d = pointToSegmentDistance(px, py, prevX, prevY, pt.x, pt.y);
+      if (d < minDist) minDist = d;
+      prevX = pt.x;
+      prevY = pt.y;
+    }
+    return minDist;
+  }
+
   function findEdgeAt(worldX, worldY) {
     const nodeMap = new Map();
     state.devices.forEach(d => nodeMap.set(d.name, d));
+    const isLive = state.activeTask === 'live';
 
     for (let i = state.links.length - 1; i >= 0; i--) {
       const l = state.links[i];
@@ -961,8 +1085,11 @@
       const v = nodeMap.get(l.b);
       if (!u || !v) continue;
 
-      const dist = pointToSegmentDistance(worldX, worldY, u.x, u.y, v.x, v.y);
-      if (dist <= 10) {
+      const geom = isLive ? (state.liveEdgeGeometry.get(`${l.a}:${l.b}`) || state.liveEdgeGeometry.get(`${l.b}:${l.a}`)) : null;
+      const dist = (geom && geom.isCurved)
+        ? pointToCurveDistance(worldX, worldY, u.x, u.y, geom.cpX, geom.cpY, v.x, v.y)
+        : pointToSegmentDistance(worldX, worldY, u.x, u.y, v.x, v.y);
+      if (dist <= 11) {
         return l;
       }
     }
@@ -1038,6 +1165,9 @@
         state.draggedNode.y = world.y;
         state.draggedNode.vx = 0;
         state.draggedNode.vy = 0;
+        if (state.activeTask === 'live') {
+          computeLiveEdgeGeometry();
+        }
         render();
         return;
       }
@@ -1045,7 +1175,29 @@
       if (state.dragLinkSource) {
         state.dragLinkTargetPos = { x: world.x, y: world.y };
         render();
+        return;
       }
+
+      // Live Mode Hover Tooltip
+      if (state.activeTask === 'live' && state.liveState && sx >= 0 && sx <= rect.width && sy >= 0 && sy <= rect.height) {
+        const hoverNode = findNodeAt(world.x, world.y);
+        if (hoverNode) {
+          showLiveTooltip('node', hoverNode, sx, sy);
+        } else {
+          const hoverEdge = findEdgeAt(world.x, world.y);
+          if (hoverEdge) {
+            showLiveTooltip('edge', hoverEdge, sx, sy);
+          } else {
+            hideLiveTooltip();
+          }
+        }
+      } else {
+        hideLiveTooltip();
+      }
+    });
+
+    el.canvas.addEventListener('mouseleave', () => {
+      hideLiveTooltip();
     });
 
     window.addEventListener('mouseup', (e) => {
@@ -1161,6 +1313,67 @@
     state.selectedElement = { type, data };
 
     el.floatingInspector.style.display = 'block';
+    const isLive = state.activeTask === 'live' && state.liveState;
+
+    if (isLive) {
+      el.btnInspectorRemove.style.display = 'none';
+      if (type === 'node') {
+        const ld = (state.liveState.devices || []).find(x => x.name === data.name);
+        el.inspectType.textContent = `${(ld && ld.type) || 'Device'}`;
+        el.inspectDetails.innerHTML = '';
+        el.inspectDetails.appendChild(safeElem('div', { className: 'station-name', text: data.name }));
+        el.inspectDetails.appendChild(safeElem('div', { className: 'detail-row' }, [
+          safeElem('span', { text: 'Observed' }),
+          safeElem('span', { text: ld ? `${ld.observedStatus} (${ld.observedRole})` : 'UP' })
+        ]));
+        el.inspectDetails.appendChild(safeElem('div', { className: 'detail-row' }, [
+          safeElem('span', { text: 'Actual' }),
+          safeElem('span', { text: ld ? ld.actualStatus : 'UP' })
+        ]));
+        if (ld && !ld.isMonitor) {
+          const actRow = safeElem('div', { className: 'inspector-actions-row' });
+          if (ld.actualStatus === 'CRASHED') {
+            actRow.appendChild(safeElem('button', {
+              className: 'btn btn-secondary btn-xs',
+              text: 'Repair device',
+              onClick: () => injectLiveFault({ type: 'repair', scope: 'device', name: data.name })
+            }));
+          } else {
+            actRow.appendChild(safeElem('button', {
+              className: 'btn btn-danger btn-xs',
+              text: 'Crash device',
+              onClick: () => injectLiveFault({ type: 'device_crash', name: data.name })
+            }));
+          }
+          el.inspectDetails.appendChild(actRow);
+        }
+      } else if (type === 'edge') {
+        const ll = (state.liveState.links || []).find(x => (x.a === data.a && x.b === data.b) || (x.a === data.b && x.b === data.a));
+        el.inspectType.textContent = 'Simulated link';
+        el.inspectDetails.innerHTML = '';
+        el.inspectDetails.appendChild(safeElem('div', { className: 'station-name', text: `${data.a} ↔ ${data.b}` }));
+        el.inspectDetails.appendChild(safeElem('div', { className: 'detail-row' }, [
+          safeElem('span', { text: 'Lat / Jit / Cap' }),
+          safeElem('span', { text: ll ? `${ll.baseLatency}ms / ${ll.jitter}ms / ${ll.capacity}` : String(data.cost) })
+        ]));
+        el.inspectDetails.appendChild(safeElem('div', { className: 'detail-row' }, [
+          safeElem('span', { text: 'Actual / Obs' }),
+          safeElem('span', { text: ll ? `${ll.actualStatus} / ${ll.observedStatus}` : 'UP' })
+        ]));
+        const actRow = safeElem('div', { className: 'inspector-actions-row' }, [
+          safeElem('button', { className: 'btn btn-danger btn-xs', text: 'Cut', onClick: () => injectLiveFault({ type: 'link_cut', a: data.a, b: data.b }) }),
+          safeElem('button', { className: 'btn btn-secondary btn-xs', text: 'Congest', onClick: () => injectLiveFault({ type: 'congestion_spike', a: data.a, b: data.b, penalty: 50 }) }),
+          safeElem('button', { className: 'btn btn-secondary btn-xs', text: 'Flap', onClick: () => injectLiveFault({ type: 'flapping_link', a: data.a, b: data.b }) }),
+          safeElem('button', { className: 'btn btn-secondary btn-xs', text: 'Repair', onClick: () => injectLiveFault({ type: 'repair', scope: 'link', a: data.a, b: data.b }) }),
+        ]);
+        el.inspectDetails.appendChild(actRow);
+      }
+      updateInspectorPosition();
+      render();
+      return;
+    }
+
+    el.btnInspectorRemove.style.display = 'inline-block';
 
     if (type === 'node') {
       el.inspectType.textContent = 'Station';
@@ -1269,7 +1482,8 @@
     explore: 'Explore traversal & reachability',
     route: 'Route: Shortest path',
     faults: 'Weak points & vulnerability',
-    simulation: 'Failure simulation'
+    simulation: 'Failure simulation',
+    live: 'Simulated network'
   };
 
   function setActiveTask(taskId) {
@@ -1278,6 +1492,7 @@
       return;
     }
 
+    const prevTask = state.activeTask;
     state.activeTask = taskId;
     setDrawerOpen(true);
     el.drawerContent.scrollTop = 0;
@@ -1299,6 +1514,12 @@
         panel.classList.remove('active');
       }
     });
+
+    if (taskId === 'live') {
+      enterLiveMode();
+    } else if (prevTask === 'live') {
+      leaveLiveMode();
+    }
   }
 
   function setDrawerOpen(open) {
@@ -2052,6 +2273,12 @@
 
   // --- Canvas Floating Tools ---
   el.btnRelayout.addEventListener('click', () => {
+    if (state.activeTask === 'live') {
+      computeLiveTieredLayout(true);
+      autoFitGraph();
+      showToast('Tiered layout restored', 'info');
+      return;
+    }
     const rect = el.canvasArea.getBoundingClientRect();
     const width = rect.width || 800;
     const height = rect.height || 600;
@@ -2087,31 +2314,1321 @@
     render();
   });
 
-  // --- Bottom Dock Tabs ---
-  el.tabResults.addEventListener('click', () => {
-    el.tabResults.classList.add('active');
-    el.tabResults.setAttribute('aria-selected', 'true');
-    el.tabLogs.classList.remove('active');
-    el.tabLogs.setAttribute('aria-selected', 'false');
-    el.contentResults.classList.add('active');
-    el.contentResults.classList.remove('hidden');
-    el.contentLogs.classList.add('hidden');
-    el.contentLogs.classList.remove('active');
-  });
+  // --- Bottom Dock Tabs (Unified Switcher) ---
+  function switchDockTab(tabKey) {
+    const tabs = [
+      { key: 'results', btn: el.tabResults, panel: el.contentResults },
+      { key: 'logs', btn: el.tabLogs, panel: el.contentLogs },
+      { key: 'live-monitor', btn: el.tabLiveMonitor, panel: el.contentLiveMonitor },
+      { key: 'dsa-inspector', btn: el.tabDsaInspector, panel: el.contentDsaInspector }
+    ];
+    tabs.forEach(t => {
+      if (!t.btn || !t.panel) return;
+      const isActive = t.key === tabKey;
+      t.btn.classList.toggle('active', isActive);
+      t.btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      t.panel.classList.toggle('active', isActive);
+      t.panel.classList.toggle('hidden', !isActive);
+    });
+  }
 
-  el.tabLogs.addEventListener('click', () => {
-    el.tabLogs.classList.add('active');
-    el.tabLogs.setAttribute('aria-selected', 'true');
-    el.tabResults.classList.remove('active');
-    el.tabResults.setAttribute('aria-selected', 'false');
-    el.contentLogs.classList.add('active');
-    el.contentLogs.classList.remove('hidden');
-    el.contentResults.classList.add('hidden');
-    el.contentResults.classList.remove('active');
-  });
+  el.tabResults.addEventListener('click', () => switchDockTab('results'));
+  el.tabLogs.addEventListener('click', () => switchDockTab('logs'));
+  el.tabLiveMonitor.addEventListener('click', () => switchDockTab('live-monitor'));
+  el.tabDsaInspector.addEventListener('click', () => switchDockTab('dsa-inspector'));
 
   el.btnClearLogs.addEventListener('click', () => {
     el.logStream.innerHTML = '';
+  });
+
+  // --- Feature 8: Live Mode ("Simulated network") ---
+  async function liveFetch(endpoint, bodyObj = null) {
+    const opts = bodyObj !== null
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(bodyObj) }
+      : { method: 'GET' };
+    const resp = await fetch(endpoint, opts);
+    if (resp.status === 404) {
+      state.liveAvailable = false;
+      throw new Error('Simulated network runs on local server.py only.');
+    }
+    const data = await resp.json();
+    if (!resp.ok || data.ok === false) {
+      throw new Error(data.error || `Request failed (${resp.status})`);
+    }
+    return data;
+  }
+
+  function startPacketAnimLoop() {
+    if (state.livePacketAnimId) return;
+    function frame(ts) {
+      if (state.activeTask !== 'live') {
+        state.livePacketAnimId = null;
+        return;
+      }
+      state.livePacketPhase = (ts % 1300) / 1300;
+      render();
+      state.livePacketAnimId = requestAnimationFrame(frame);
+    }
+    state.livePacketAnimId = requestAnimationFrame(frame);
+  }
+
+  function stopPacketAnimLoop() {
+    if (state.livePacketAnimId) {
+      cancelAnimationFrame(state.livePacketAnimId);
+      state.livePacketAnimId = null;
+    }
+  }
+
+  function startLivePolling() {
+    stopLivePolling();
+    state.livePollTimer = setInterval(async () => {
+      if (state.activeTask !== 'live' || !state.liveState || !state.liveState.running) {
+        stopLivePolling();
+        return;
+      }
+      try {
+        const st = await liveFetch('/api/live/state');
+        applyLiveState(st);
+      } catch (e) { }
+    }, 550);
+  }
+
+  function stopLivePolling() {
+    if (state.livePollTimer) {
+      clearInterval(state.livePollTimer);
+      state.livePollTimer = null;
+    }
+  }
+
+  // --- Live Mode Deterministic Tiered Layout (No Force Simulation) ---
+  function showLiveTooltip(kind, item, sx, sy) {
+    if (!el.liveHoverTooltip || !state.liveState) return;
+    el.liveHoverTooltip.innerHTML = '';
+
+    if (kind === 'node') {
+      const ld = (state.liveState.devices || []).find(d => d.name === item.name);
+      const dtype = ((ld && ld.type) || item.type || 'router').replace('_', ' ');
+      const obsSt = ld ? ld.observedStatus : 'UP';
+      const actSt = ld ? ld.actualStatus : 'UP';
+      const role = ld && ld.observedRole !== 'HEALTHY' ? ` (${ld.observedRole})` : '';
+
+      el.liveHoverTooltip.appendChild(safeElem('div', { className: 'tip-title', text: `${item.name} — ${dtype}` }));
+      el.liveHoverTooltip.appendChild(safeElem('div', { className: 'tip-meta', text: `Observed: ${obsSt}${role}` }));
+      el.liveHoverTooltip.appendChild(safeElem('div', { className: 'tip-meta', text: `Actual: ${actSt}` }));
+      if (ld && ld.rootCause) {
+        el.liveHoverTooltip.appendChild(safeElem('div', { className: 'tip-meta', text: ld.rootCause }));
+      }
+    } else if (kind === 'edge') {
+      const ll = (state.liveState.links || []).find(l => (l.a === item.a && l.b === item.b) || (l.a === item.b && l.b === item.a));
+      el.liveHoverTooltip.appendChild(safeElem('div', { className: 'tip-title', text: `${item.a} ↔ ${item.b}` }));
+      if (ll) {
+        el.liveHoverTooltip.appendChild(safeElem('div', { className: 'tip-meta', text: `Cost: ${ll.cost} | Base: ${ll.baseLatency}ms, Jit: ${ll.jitter}ms, Cap: ${ll.capacity}` }));
+        el.liveHoverTooltip.appendChild(safeElem('div', { className: 'tip-meta', text: `Observed: ${ll.observedStatus} | Actual: ${ll.actualStatus}` }));
+      }
+    }
+
+    const areaRect = el.canvasArea.getBoundingClientRect();
+    const tx = Math.max(10, Math.min(areaRect.width - 240, sx + 14));
+    const ty = Math.max(10, Math.min(areaRect.height - 86, sy + 14));
+    el.liveHoverTooltip.style.left = `${tx}px`;
+    el.liveHoverTooltip.style.top = `${ty}px`;
+    el.liveHoverTooltip.style.display = 'block';
+  }
+
+  function hideLiveTooltip() {
+    if (el.liveHoverTooltip) {
+      el.liveHoverTooltip.style.display = 'none';
+    }
+  }
+
+  function computeLiveTieredLayout(forceReset = false) {
+    if (state.devices.length === 0) return;
+
+    const H_GAP = 155; // >= 140px horizontal spacing
+    const V_GAP = 122; // >= 110px vertical spacing
+
+    const devMap = new Map();
+    const adj = new Map();
+    state.devices.forEach(d => {
+      devMap.set(d.name, d);
+      adj.set(d.name, []);
+    });
+    state.links.forEach(l => {
+      if (adj.has(l.a) && adj.has(l.b)) {
+        adj.get(l.a).push(l.b);
+        adj.get(l.b).push(l.a);
+      }
+    });
+
+    // 1. Classify tier (1..6) solely from device type and existing links
+    const tierOf = new Map();
+    state.devices.forEach(d => {
+      const nbrs = adj.get(d.name) || [];
+      if (d.is_monitor || d.type === 'monitor') {
+        tierOf.set(d.name, 1);
+      } else if (d.type === 'router') {
+        tierOf.set(d.name, 2);
+      } else if (d.type === 'server') {
+        tierOf.set(d.name, 3);
+      } else if (d.type === 'switch') {
+        const hasServerNbr = nbrs.some(n => devMap.get(n) && devMap.get(n).type === 'server');
+        const hasApOrPcNbr = nbrs.some(n => {
+          const nd = devMap.get(n);
+          return nd && (nd.type === 'access_point' || nd.type === 'pc');
+        });
+        const hasSwitchNbr = nbrs.some(n => devMap.get(n) && devMap.get(n).type === 'switch');
+        // Distribution switches connect to servers or downstream switches without direct AP/PC edge leaves
+        const isDistribution = hasServerNbr || (hasSwitchNbr && !hasApOrPcNbr);
+        tierOf.set(d.name, isDistribution ? 3 : 4);
+      } else if (d.type === 'access_point') {
+        tierOf.set(d.name, 5);
+      } else {
+        tierOf.set(d.name, 6);
+      }
+    });
+
+    // 2. Group building branches (each Tier 4 switch owns its downstream AP/PC subtree)
+    const tier4Switches = state.devices
+      .filter(d => tierOf.get(d.name) === 4)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const nodeBuilding = new Map();
+    const buildings = []; // [{ label, swName, nodes: [name...] }]
+
+    tier4Switches.forEach(sw => {
+      const label = sw.name.includes('_') ? sw.name.split('_')[0] : sw.name;
+      const bNodes = [sw.name];
+      nodeBuilding.set(sw.name, label);
+
+      // BFS downward strictly across tiers >= 4
+      const queue = [sw.name];
+      const visited = new Set([sw.name]);
+      while (queue.length > 0) {
+        const u = queue.shift();
+        (adj.get(u) || []).forEach(v => {
+          if (!visited.has(v) && tierOf.get(v) >= 4 && !nodeBuilding.has(v)) {
+            visited.add(v);
+            nodeBuilding.set(v, label);
+            bNodes.push(v);
+            queue.push(v);
+          }
+        });
+      }
+      buildings.push({ label, swName: sw.name, nodes: bNodes });
+    });
+
+    // Any orphan Tier 5/6 devices not attached to a Tier 4 switch get an inferred column
+    const orphanLeaves = state.devices.filter(d => (tierOf.get(d.name) >= 5) && !nodeBuilding.has(d.name));
+    if (orphanLeaves.length > 0) {
+      const extraNodes = orphanLeaves.map(d => d.name);
+      extraNodes.forEach(n => nodeBuilding.set(n, 'Access'));
+      buildings.push({ label: 'Access', swName: null, nodes: extraNodes });
+    }
+
+    // Order building columns by upstream anchor affinity (routers left -> dist center -> right) to minimize crossings
+    const tier2Routers = state.devices.filter(d => tierOf.get(d.name) === 2).sort((a, b) => a.name.localeCompare(b.name));
+    const tier3Switches = state.devices.filter(d => tierOf.get(d.name) === 3 && d.type !== 'server').sort((a, b) => a.name.localeCompare(b.name));
+    const servers = state.devices.filter(d => d.type === 'server').sort((a, b) => a.name.localeCompare(b.name));
+
+    // Heuristic: buildings attached directly to earlier router sit left; buildings under Tier 3 dist switch sit center
+    buildings.sort((bA, bB) => {
+      const score = (b) => {
+        if (!b.swName) return 999;
+        const nbrs = adj.get(b.swName) || [];
+        if (nbrs.some(n => tierOf.get(n) === 2)) return 0; // direct core router feed -> left side
+        if (nbrs.some(n => tierOf.get(n) === 3)) return 1; // under distribution switch -> center
+        return 2;
+      };
+      const diff = score(bA) - score(bB);
+      return diff !== 0 ? diff : bA.label.localeCompare(bB.label);
+    });
+
+    const computedPos = new Map();
+
+    // 3. Place each Building Column horizontally with guaranteed H_GAP & V_GAP
+    let cursorX = 0;
+    buildings.forEach((b, bIdx) => {
+      const t4 = b.nodes.filter(n => tierOf.get(n) === 4).sort();
+      const t5 = b.nodes.filter(n => tierOf.get(n) === 5).sort();
+      const t6 = b.nodes.filter(n => tierOf.get(n) === 6).sort();
+
+      // Order t6 so children directly connected to t5[k] align under t5[k]
+      const orderedT6 = [];
+      const usedT6 = new Set();
+      t5.forEach(ap => {
+        const children = (adj.get(ap) || []).filter(v => tierOf.get(v) === 6 && b.nodes.includes(v)).sort();
+        children.forEach(c => {
+          if (!usedT6.has(c)) {
+            usedT6.add(c);
+            orderedT6.push(c);
+          }
+        });
+      });
+      t6.forEach(c => { if (!usedT6.has(c)) orderedT6.push(c); });
+
+      const maxCols = Math.max(1, t4.length, t5.length, orderedT6.length);
+      const colSpan = (maxCols - 1) * H_GAP;
+      const centerColX = cursorX + colSpan / 2;
+
+      const placeRow = (names, tierIdx) => {
+        if (names.length === 0) return;
+        const rowSpan = (names.length - 1) * H_GAP;
+        const startX = centerColX - rowSpan / 2;
+        names.forEach((name, idx) => {
+          computedPos.set(name, { x: startX + idx * H_GAP, y: (tierIdx - 1) * V_GAP });
+        });
+      };
+
+      placeRow(t4, 4);
+      placeRow(t5, 5);
+      placeRow(orderedT6, 6);
+
+      // Align AP directly over its PC if equal count (1:1), and stagger non-AP PCs slightly right
+      if (t5.length === 1 && orderedT6.length === 2) {
+        // Place AP over first PC so vertical link goes straight down; Tier 4 switch centered between them
+        const pc0 = computedPos.get(orderedT6[0]);
+        const ap0 = computedPos.get(t5[0]);
+        if (pc0 && ap0) ap0.x = pc0.x;
+      }
+
+      cursorX += colSpan + (bIdx < buildings.length - 1 ? 230 : 0);
+    });
+
+    // 4. Place Tier 3 Distribution switches, then Tier 2 Core routers, then Tier 3 Servers (2-pass crossing minimization!)
+    let tier3RightX = -Infinity;
+    const distSorted = [...tier3Switches].sort((a, b) => {
+      const avgX = (sw) => {
+        const kids = (adj.get(sw.name) || []).filter(n => computedPos.has(n));
+        if (!kids.length) return 0;
+        return kids.reduce((acc, k) => acc + computedPos.get(k).x, 0) / kids.length;
+      };
+      return avgX(a) - avgX(b);
+    });
+
+    distSorted.forEach((sw, idx) => {
+      const kids = (adj.get(sw.name) || []).filter(n => computedPos.has(n));
+      let x = kids.length ? kids.reduce((acc, k) => acc + computedPos.get(k).x, 0) / kids.length : idx * H_GAP;
+      if (idx > 0 && x - tier3RightX < H_GAP) x = tier3RightX + H_GAP;
+      computedPos.set(sw.name, { x, y: (3 - 1) * V_GAP });
+      tier3RightX = Math.max(tier3RightX, x);
+    });
+
+    // 5. Place Tier 2: Core routers side by side ordered by Tier 3/4 switch affinity (left building -> left router)
+    const routerScores = tier2Routers.map(r => {
+      const linked = (adj.get(r.name) || []).filter(n => computedPos.has(n));
+      const bx = linked.length ? linked.reduce((s, n) => s + computedPos.get(n).x, 0) / linked.length : 0;
+      return { name: r.name, bx };
+    }).sort((a, b) => a.bx - b.bx || a.name.localeCompare(b.name));
+
+    const routerGap = Math.max(H_GAP, 230);
+    const coreAnchorX = distSorted.length
+      ? computedPos.get(distSorted[0].name).x - 30
+      : (buildings.length ? computedPos.get(buildings[0].nodes[0]).x : 0);
+    const rStart = coreAnchorX - ((routerScores.length - 1) * routerGap) / 2;
+    routerScores.forEach((r, idx) => {
+      computedPos.set(r.name, { x: rStart + idx * routerGap, y: (2 - 1) * V_GAP });
+    });
+
+    // Order Servers by average X of their connected Tier 2 routers & Dist switches so Core->Server links do not cross
+    const serversOrdered = [...servers].sort((a, b) => {
+      const parentAvgX = (srv) => {
+        const linked = (adj.get(srv.name) || []).filter(n => computedPos.has(n));
+        if (!linked.length) return 0;
+        return linked.reduce((s, n) => s + computedPos.get(n).x, 0) / linked.length;
+      };
+      return parentAvgX(a) - parentAvgX(b) || a.name.localeCompare(b.name);
+    });
+
+    if (serversOrdered.length > 0) {
+      let srvStartX = Number.isFinite(tier3RightX) ? tier3RightX + 195 : 220;
+      serversOrdered.forEach((srv, idx) => {
+        computedPos.set(srv.name, { x: srvStartX + idx * H_GAP, y: (3 - 1) * V_GAP });
+      });
+    }
+
+    // 6. Place Tier 1: Monitor(s) centered above Tier 2
+    const monitors = state.devices.filter(d => tierOf.get(d.name) === 1).sort((a, b) => a.name.localeCompare(b.name));
+    const monCenterX = routerScores.length
+      ? routerScores.reduce((s, r) => s + computedPos.get(r.name).x, 0) / routerScores.length
+      : 0;
+    const mStart = monCenterX - ((monitors.length - 1) * H_GAP) / 2;
+    monitors.forEach((m, idx) => {
+      computedPos.set(m.name, { x: mStart + idx * H_GAP, y: 0 });
+    });
+
+    // Apply computed positions (respecting user-pinned nodes unless forceReset is true)
+    state.devices.forEach(d => {
+      if (forceReset) d.pinned = false;
+      if (!d.pinned || !Number.isFinite(d.x) || !Number.isFinite(d.y)) {
+        const p = computedPos.get(d.name) || { x: 0, y: 0 };
+        d.x = p.x;
+        d.y = p.y;
+        d.vx = 0;
+        d.vy = 0;
+      }
+    });
+
+    // 7. Build faint labelled background group boxes (Buildings + Server)
+    const devPosByName = new Map();
+    state.devices.forEach(d => devPosByName.set(d.name, d));
+
+    const groups = [];
+    buildings.forEach(b => {
+      const pts = b.nodes.map(n => devPosByName.get(n)).filter(Boolean);
+      if (pts.length === 0) return;
+      const minX = Math.min(...pts.map(p => p.x));
+      const maxX = Math.max(...pts.map(p => p.x));
+      const minY = Math.min(...pts.map(p => p.y));
+      const maxY = Math.max(...pts.map(p => p.y));
+      groups.push({
+        label: b.label,
+        x: minX - 64,
+        y: minY - 36,
+        w: (maxX - minX) + 128,
+        h: (maxY - minY) + 92
+      });
+    });
+
+    if (servers.length > 0) {
+      const pts = servers.map(s => devPosByName.get(s.name)).filter(Boolean);
+      const minX = Math.min(...pts.map(p => p.x));
+      const maxX = Math.max(...pts.map(p => p.x));
+      const minY = Math.min(...pts.map(p => p.y));
+      const maxY = Math.max(...pts.map(p => p.y));
+      groups.push({
+        label: 'Server',
+        x: minX - 64,
+        y: minY - 38,
+        w: (maxX - minX) + 128,
+        h: (maxY - minY) + 92
+      });
+    }
+
+    state.liveGroups = groups;
+    computeLiveEdgeGeometry();
+  }
+
+  function computeLiveEdgeGeometry() {
+    state.liveEdgeGeometry = new Map();
+    const nodeMap = new Map();
+    state.devices.forEach(d => nodeMap.set(d.name, d));
+
+    const placedCosts = []; // [{ x, y }] to prevent overlapping cost pills
+
+    state.links.forEach(l => {
+      const u = nodeMap.get(l.a);
+      const v = nodeMap.get(l.b);
+      if (!u || !v) return;
+
+      const dx = v.x - u.x;
+      const dy = v.y - u.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const midX = (u.x + v.x) / 2;
+      const midY = (u.y + v.y) / 2;
+
+      // Check whether straight segment (u -> v) passes near any unrelated node (or its label)
+      let passesNearUnrelated = false;
+      for (const w of state.devices) {
+        if (w.name === l.a || w.name === l.b) continue;
+        const proj = ((w.x - u.x) * dx + (w.y - u.y) * dy) / (len * len);
+        if (proj > 0.06 && proj < 0.94) {
+          const dist = pointToSegmentDistance(w.x, w.y, u.x, u.y, v.x, v.y);
+          if (dist < 46) {
+            passesNearUnrelated = true;
+            break;
+          }
+        }
+      }
+
+      let isCurved = false;
+      let cpX = midX;
+      let cpY = midY;
+
+      if (passesNearUnrelated) {
+        isCurved = true;
+        // Evaluate perpendicular offsets (+ and -) and choose the one with highest minimum clearance from unrelated nodes
+        const candidateOffsets = [-64, 64, -92, 92];
+        let bestOffset = -64;
+        let bestClearance = -1;
+
+        for (const off of candidateOffsets) {
+          const testCpX = midX + nx * off;
+          const testCpY = midY + ny * off;
+          let minClear = Infinity;
+          for (let s = 1; s < 8; s++) {
+            const pt = evalQuadBezier(u.x, u.y, testCpX, testCpY, v.x, v.y, s / 8);
+            for (const w of state.devices) {
+              if (w.name === l.a || w.name === l.b) continue;
+              const dNode = Math.hypot(pt.x - w.x, pt.y - w.y);
+              if (dNode < minClear) minClear = dNode;
+            }
+          }
+          if (minClear > bestClearance) {
+            bestClearance = minClear;
+            bestOffset = off;
+          }
+        }
+        cpX = midX + nx * bestOffset;
+        cpY = midY + ny * bestOffset;
+      }
+
+      // Compute bridge tick position at t = 0.32 (separated from cost badge)
+      const tickPt = isCurved
+        ? evalQuadBezier(u.x, u.y, cpX, cpY, v.x, v.y, 0.32)
+        : { x: u.x + dx * 0.32, y: u.y + dy * 0.32 };
+
+      // Compute non-overlapping cost badge position
+      const candidateTs = [0.5, 0.4, 0.6, 0.33, 0.67, 0.25, 0.75];
+      let chosenCost = isCurved ? evalQuadBezier(u.x, u.y, cpX, cpY, v.x, v.y, 0.5) : { x: midX, y: midY };
+
+      for (const t of candidateTs) {
+        const pt = isCurved ? evalQuadBezier(u.x, u.y, cpX, cpY, v.x, v.y, t) : { x: u.x + dx * t, y: u.y + dy * t };
+        const hitsNode = state.devices.some(w => Math.hypot(pt.x - w.x, pt.y - w.y) < 38 || (Math.abs(pt.x - w.x) < 44 && pt.y > w.y + 8 && pt.y < w.y + 44));
+        const hitsOtherCost = placedCosts.some(c => Math.abs(pt.x - c.x) < 42 && Math.abs(pt.y - c.y) < 22);
+        if (!hitsNode && !hitsOtherCost) {
+          chosenCost = pt;
+          break;
+        }
+      }
+      placedCosts.push(chosenCost);
+
+      const geom = {
+        isCurved,
+        cpX,
+        cpY,
+        costX: chosenCost.x,
+        costY: chosenCost.y,
+        tickX: tickPt.x,
+        tickY: tickPt.y,
+        nx,
+        ny
+      };
+      state.liveEdgeGeometry.set(`${l.a}:${l.b}`, geom);
+      state.liveEdgeGeometry.set(`${l.b}:${l.a}`, geom);
+    });
+  }
+
+  function drawRoundedPill(ctx, cx, cy, w, h, r, fill, stroke) {
+    const x = cx - w / 2;
+    const y = cy - h / 2;
+    ctx.save();
+    ctx.beginPath();
+    if (ctx.roundRect) {
+      ctx.roundRect(x, y, w, h, r);
+    } else {
+      ctx.rect(x, y, w, h);
+    }
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function renderLiveCanvas(ctx, colors, nodeMap) {
+    const { isDark, bgSheet, inkColor, inkMuted, ruleHairline, accentDanger, accentFocus } = colors;
+    const liveSt = state.liveState;
+    const accentWarn = isDark ? '#EBB036' : '#C47B00';
+    const accentOk = isDark ? '#2CB36F' : '#1E9A5A';
+    const normalEdgeGrey = isDark ? '#6B7380' : '#8A929E';
+    const pillBg = isDark ? '#1D2128' : '#FAFAF7';
+
+    const liveLinkMap = new Map();
+    const liveDevMap = new Map();
+    const liveRouteEdgeSet = new Set();
+    (liveSt.links || []).forEach(ll => {
+      liveLinkMap.set(`${ll.a}:${ll.b}`, ll);
+      liveLinkMap.set(`${ll.b}:${ll.a}`, ll);
+    });
+    (liveSt.devices || []).forEach(ld => liveDevMap.set(ld.name, ld));
+    const lr = (liveSt.flow && liveSt.flow.route) || [];
+    for (let i = 0; i < lr.length - 1; i++) {
+      liveRouteEdgeSet.add(`${lr[i]}:${lr[i + 1]}`);
+      liveRouteEdgeSet.add(`${lr[i + 1]}:${lr[i]}`);
+    }
+
+    // PASS 0: Faint labelled group boxes (Buildings + Server)
+    (state.liveGroups || []).forEach(grp => {
+      ctx.save();
+      ctx.beginPath();
+      if (ctx.roundRect) {
+        ctx.roundRect(grp.x, grp.y, grp.w, grp.h, 8);
+      } else {
+        ctx.rect(grp.x, grp.y, grp.w, grp.h);
+      }
+      ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.025)' : 'rgba(20, 24, 31, 0.028)';
+      ctx.fill();
+      ctx.strokeStyle = ruleHairline;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.font = '700 11px Archivo, sans-serif';
+      ctx.fillStyle = inkMuted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(grp.label.toUpperCase(), grp.x + 10, grp.y + 8);
+      ctx.restore();
+    });
+
+    // PASS 1: Draw Links FIRST (thin grey normal, blue route, amber congested, red dashed failed)
+    state.links.forEach(l => {
+      const u = nodeMap.get(l.a);
+      const v = nodeMap.get(l.b);
+      if (!u || !v) return;
+
+      const geom = state.liveEdgeGeometry.get(`${l.a}:${l.b}`) || {
+        isCurved: false, cpX: (u.x + v.x) / 2, cpY: (u.y + v.y) / 2,
+        costX: (u.x + v.x) / 2, costY: (u.y + v.y) / 2,
+        tickX: u.x + (v.x - u.x) * 0.32, tickY: u.y + (v.y - u.y) * 0.32,
+        nx: 0, ny: 1
+      };
+
+      const ll = liveLinkMap.get(`${l.a}:${l.b}`);
+      const liveStatus = ll ? (state.liveViewMode === 'actual' ? ll.actualStatus : ll.observedStatus) : 'UP';
+      const isFailed = liveStatus === 'CUT' || liveStatus === 'DOWN' || liveStatus === 'FLAPPING_DOWN';
+      const isCongested = liveStatus === 'CONGESTED' || liveStatus === 'DEGRADED' || liveStatus === 'FLAPPING' || liveStatus === 'FLAPPING_UP';
+      const isRoute = liveRouteEdgeSet.has(`${l.a}:${l.b}`) && !isFailed;
+      const isBridge = state.bridges.some(b => (b.a === l.a && b.b === l.b) || (b.a === l.b && b.b === l.a));
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(u.x, u.y);
+      if (geom.isCurved) {
+        ctx.quadraticCurveTo(geom.cpX, geom.cpY, v.x, v.y);
+      } else {
+        ctx.lineTo(v.x, v.y);
+      }
+      ctx.lineCap = 'round';
+
+      if (isFailed) {
+        ctx.strokeStyle = accentDanger;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([7, 5]);
+      } else if (isRoute) {
+        ctx.strokeStyle = accentFocus;
+        ctx.lineWidth = 4.5;
+      } else if (isCongested) {
+        ctx.strokeStyle = accentWarn;
+        ctx.lineWidth = 3.5;
+        if (liveStatus === 'FLAPPING' || liveStatus === 'FLAPPING_UP') {
+          ctx.setLineDash([6, 4]);
+        }
+      } else {
+        ctx.strokeStyle = normalEdgeGrey;
+        ctx.lineWidth = 2.5;
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Subtle bridge single-track perpendicular tick
+      if (isBridge && !isFailed) {
+        ctx.save();
+        ctx.beginPath();
+        const tLen = 7;
+        ctx.moveTo(geom.tickX - geom.nx * tLen, geom.tickY - geom.ny * tLen);
+        ctx.lineTo(geom.tickX + geom.nx * tLen, geom.tickY + geom.ny * tLen);
+        ctx.strokeStyle = inkColor;
+        ctx.lineWidth = 1.8;
+        ctx.globalAlpha = 0.72;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.restore();
+      }
+    });
+
+    // Animated packets along route (still underneath node icons & labels)
+    if (liveSt.packets && liveSt.packets.length > 0) {
+      liveSt.packets.forEach(pkt => {
+        const pPath = pkt.path || [];
+        if (pPath.length < 2) return;
+        if (pkt.status === 'DELIVERED') {
+          const segCount = pPath.length - 1;
+          const scaled = state.livePacketPhase * segCount;
+          const segIdx = Math.min(segCount - 1, Math.floor(scaled));
+          const frac = scaled - segIdx;
+          const nA = nodeMap.get(pPath[segIdx]);
+          const nB = nodeMap.get(pPath[segIdx + 1]);
+          if (nA && nB) {
+            const geom = state.liveEdgeGeometry.get(`${pPath[segIdx]}:${pPath[segIdx + 1]}`);
+            const pt = (geom && geom.isCurved)
+              ? evalQuadBezier(nA.x, nA.y, geom.cpX, geom.cpY, nB.x, nB.y, frac)
+              : { x: nA.x + (nB.x - nA.x) * frac, y: nA.y + (nB.y - nA.y) * frac };
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 5, 0, 2 * Math.PI);
+            ctx.fillStyle = accentFocus;
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 2;
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+        } else if (pkt.status === 'DROPPED' && pkt.dropAt && pkt.dropAt.length === 2) {
+          const nA = nodeMap.get(pkt.dropAt[0]);
+          const nB = nodeMap.get(pkt.dropAt[1]);
+          if (nA && nB) {
+            const geom = state.liveEdgeGeometry.get(`${pkt.dropAt[0]}:${pkt.dropAt[1]}`);
+            const pt = (geom && geom.isCurved)
+              ? evalQuadBezier(nA.x, nA.y, geom.cpX, geom.cpY, nB.x, nB.y, 0.5)
+              : { x: (nA.x + nB.x) / 2, y: (nA.y + nB.y) / 2 };
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, 7 + state.livePacketPhase * 6, 0, 2 * Math.PI);
+            ctx.strokeStyle = accentDanger;
+            ctx.lineWidth = 2;
+            ctx.globalAlpha = 1 - state.livePacketPhase * 0.7;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      });
+    }
+
+    // PASS 2: Draw Nodes NEXT (disc, subtle articulation ring, device glyph)
+    state.devices.forEach(d => {
+      if (!Number.isFinite(d.x) || !Number.isFinite(d.y)) return;
+      const ld = liveDevMap.get(d.name);
+      const devType = (ld && ld.type) || d.type || 'router';
+      const isMon = ld ? ld.isMonitor : Boolean(d.is_monitor);
+      const liveDevStatus = ld ? (state.liveViewMode === 'actual' ? ld.actualStatus : ld.observedStatus) : 'UP';
+      const isDown = liveDevStatus === 'DOWN' || liveDevStatus === 'CRASHED';
+      const isWarn = liveDevStatus === 'SUSPECT' || liveDevStatus === 'RECOVERING';
+      const isSelected = state.selectedElement && state.selectedElement.type === 'node' && state.selectedElement.data.name === d.name;
+      const isCritical = state.articulationPoints.includes(d.name);
+
+      // Monitor live heartbeat pulse ring
+      if (isMon && liveSt.running) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, 19 + state.livePacketPhase * 18, 0, 2 * Math.PI);
+        ctx.strokeStyle = accentFocus;
+        ctx.lineWidth = 1.6;
+        ctx.globalAlpha = Math.max(0, 0.7 * (1 - state.livePacketPhase));
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Subtle articulation point marker (faint dashed halo ring)
+      if (isCritical) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, 21, 0, 2 * Math.PI);
+        ctx.strokeStyle = inkMuted;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([3, 3]);
+        ctx.globalAlpha = 0.55;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Station disc
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, 15, 0, 2 * Math.PI);
+      if (isDown) {
+        ctx.fillStyle = bgSheet;
+        ctx.strokeStyle = accentDanger;
+        ctx.lineWidth = 2.8;
+      } else if (isWarn) {
+        ctx.fillStyle = isDark ? '#2B2518' : '#FFF8E8';
+        ctx.strokeStyle = accentWarn;
+        ctx.lineWidth = 2.8;
+      } else {
+        ctx.fillStyle = isDark ? '#232830' : '#FFFFFF';
+        ctx.strokeStyle = isSelected ? accentFocus : (isMon ? accentFocus : accentOk);
+        ctx.lineWidth = isSelected ? 3.2 : 2.6;
+      }
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Device type glyph or crash X
+      if (isDown) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(d.x - 6.5, d.y - 6.5); ctx.lineTo(d.x + 6.5, d.y + 6.5);
+        ctx.moveTo(d.x - 6.5, d.y + 6.5); ctx.lineTo(d.x + 6.5, d.y - 6.5);
+        ctx.strokeStyle = accentDanger;
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.strokeStyle = inkColor;
+        ctx.lineWidth = 1.5;
+        if (isMon) {
+          ctx.beginPath();
+          ctx.moveTo(d.x, d.y - 6.5); ctx.lineTo(d.x + 6.5, d.y);
+          ctx.lineTo(d.x, d.y + 6.5); ctx.lineTo(d.x - 6.5, d.y);
+          ctx.closePath();
+          ctx.stroke();
+        } else if (devType === 'router') {
+          ctx.beginPath();
+          ctx.moveTo(d.x - 5.5, d.y); ctx.lineTo(d.x + 5.5, d.y);
+          ctx.moveTo(d.x, d.y - 5.5); ctx.lineTo(d.x, d.y + 5.5);
+          ctx.stroke();
+        } else if (devType === 'switch') {
+          ctx.strokeRect(d.x - 5, d.y - 5, 10, 10);
+        } else if (devType === 'server') {
+          ctx.strokeRect(d.x - 5.5, d.y - 5.5, 11, 4.5);
+          ctx.strokeRect(d.x - 5.5, d.y + 1, 11, 4.5);
+        } else if (devType === 'access_point') {
+          ctx.beginPath();
+          ctx.moveTo(d.x, d.y - 5.5); ctx.lineTo(d.x + 5.5, d.y + 4.5); ctx.lineTo(d.x - 5.5, d.y + 4.5);
+          ctx.closePath();
+          ctx.stroke();
+        } else {
+          ctx.strokeRect(d.x - 5.5, d.y - 4.5, 11, 7);
+          ctx.beginPath(); ctx.moveTo(d.x - 3, d.y + 5); ctx.lineTo(d.x + 3, d.y + 5); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    });
+
+    // PASS 3: Draw Edge Costs & Centered Node Labels LAST with solid backgrounds
+    state.links.forEach(l => {
+      const u = nodeMap.get(l.a);
+      const v = nodeMap.get(l.b);
+      if (!u || !v) return;
+      const geom = state.liveEdgeGeometry.get(`${l.a}:${l.b}`);
+      if (!geom) return;
+
+      const ll = liveLinkMap.get(`${l.a}:${l.b}`);
+      const liveStatus = ll ? (state.liveViewMode === 'actual' ? ll.actualStatus : ll.observedStatus) : 'UP';
+      const dispCost = ll ? (state.liveViewMode === 'actual' ? ll.cost : ll.reportedCost) : l.cost;
+      const isFailed = liveStatus === 'CUT' || liveStatus === 'DOWN' || liveStatus === 'FLAPPING_DOWN';
+      const isCongested = liveStatus === 'CONGESTED' || liveStatus === 'DEGRADED' || liveStatus === 'FLAPPING' || liveStatus === 'FLAPPING_UP';
+
+      let costText = String(dispCost);
+      if (isFailed) costText = 'CUT';
+      else if (isCongested) costText = `${dispCost}!`;
+
+      ctx.save();
+      ctx.font = '600 10.5px Archivo, sans-serif';
+      const tw = ctx.measureText(costText).width;
+      const pw = tw + 10;
+      const ph = 16;
+      drawRoundedPill(ctx, geom.costX, geom.costY, pw, ph, 4, pillBg, ruleHairline);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isFailed ? accentDanger : (isCongested ? accentWarn : inkColor);
+      ctx.fillText(costText, geom.costX, geom.costY);
+      ctx.restore();
+    });
+
+    state.devices.forEach(d => {
+      if (!Number.isFinite(d.x) || !Number.isFinite(d.y)) return;
+      const ld = liveDevMap.get(d.name);
+      const liveDevStatus = ld ? (state.liveViewMode === 'actual' ? ld.actualStatus : ld.observedStatus) : 'UP';
+      const isDown = liveDevStatus === 'DOWN' || liveDevStatus === 'CRASHED';
+      const isWarn = liveDevStatus === 'SUSPECT' || liveDevStatus === 'RECOVERING';
+
+      // 1. Centered name only directly below node, with small solid background
+      ctx.save();
+      ctx.font = '600 12px Archivo, sans-serif';
+      const nw = ctx.measureText(d.name).width;
+      const nameY = d.y + 27;
+      drawRoundedPill(ctx, d.x, nameY, nw + 10, 17, 4, pillBg, null);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = inkColor;
+      ctx.fillText(d.name, d.x, nameY);
+      ctx.restore();
+
+      // 2. Show status text directly under name ONLY when it is not UP
+      if (liveDevStatus !== 'UP') {
+        let statusTag = liveDevStatus;
+        if (state.liveViewMode === 'observed' && ld) {
+          if (ld.observedStatus === 'SUSPECT') statusTag = `SUSPECT ${ld.missCount}/3`;
+          else if (ld.observedStatus === 'RECOVERING') statusTag = `RECOVER ${ld.okCount}/2`;
+          else if (ld.observedStatus === 'DOWN') {
+            statusTag = ld.observedRole === 'UNREACHABLE' ? 'UNREACHABLE'
+              : (ld.observedRole === 'UNKNOWN' ? 'DOWN (UNKNOWN)' : 'DOWN (CRASH)');
+          }
+        }
+        ctx.save();
+        ctx.font = '700 9.5px Archivo, sans-serif';
+        const sw = ctx.measureText(statusTag).width;
+        const statusY = d.y + 44;
+        drawRoundedPill(ctx, d.x, statusY, sw + 10, 15, 3, pillBg, isDown ? accentDanger : accentWarn);
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = isDown ? accentDanger : (isWarn ? accentWarn : inkMuted);
+        ctx.fillText(statusTag, d.x, statusY);
+        ctx.restore();
+      }
+    });
+  }
+
+  async function enterLiveMode() {
+    state.simulationRunning = false;
+    switchDockTab('live-monitor');
+    if (el.legendBodyStatic) el.legendBodyStatic.style.display = 'none';
+    if (el.legendBodyLive) el.legendBodyLive.style.display = 'flex';
+    startPacketAnimLoop();
+    try {
+      const st = await liveFetch('/api/live/state');
+      state.liveAvailable = true;
+      el.liveLocalNotice.textContent = 'Simulated network (Local server.py only). Saved topology is never modified.';
+      applyLiveState(st, true);
+      if (st.running) startLivePolling();
+    } catch (err) {
+      el.liveLocalNotice.textContent = 'Simulated network runs on local server.py only (unavailable on static host).';
+      showToast(err.message, 'error');
+    }
+  }
+
+  function leaveLiveMode() {
+    stopLivePolling();
+    stopPacketAnimLoop();
+    hideLiveTooltip();
+    deselectElement();
+    if (el.legendBodyStatic) el.legendBodyStatic.style.display = 'flex';
+    if (el.legendBodyLive) el.legendBodyLive.style.display = 'none';
+    switchDockTab('results');
+    loadNetwork();
+  }
+
+  function applyLiveState(st, forceLayout = false) {
+    state.liveState = st;
+    const devs = st.devices || [];
+    const lnks = st.links || [];
+
+    const prevMap = new Map();
+    state.devices.forEach(d => {
+      if (Number.isFinite(d.x) && Number.isFinite(d.y)) {
+        prevMap.set(d.name, { x: d.x, y: d.y, pinned: d.pinned });
+      }
+    });
+
+    const topologyChanged = forceLayout || state.devices.length !== devs.length || state.links.length !== lnks.length;
+
+    state.devices = devs.map((d, i) => {
+      const prev = prevMap.get(d.name);
+      return {
+        id: i,
+        name: d.name,
+        type: d.type,
+        is_monitor: d.isMonitor,
+        degree: lnks.filter(l => l.a === d.name || l.b === d.name).length,
+        x: prev ? prev.x : 0,
+        y: prev ? prev.y : 0,
+        vx: 0,
+        vy: 0,
+        pinned: (!forceLayout && prev) ? prev.pinned : false,
+      };
+    });
+
+    state.links = lnks.map(l => ({
+      a: l.a,
+      b: l.b,
+      cost: state.liveViewMode === 'actual' ? l.cost : l.reportedCost,
+    }));
+
+    state.bridges = st.bridges || [];
+    state.articulationPoints = st.articulation || [];
+    state.componentList = state.liveViewMode === 'actual' ? (st.actualComponentList || []) : (st.componentList || []);
+    state.components = state.liveViewMode === 'actual' ? (st.actualComponents || 1) : (st.components || 1);
+
+    state.componentColorMap = {};
+    state.componentList.forEach((grp, idx) => {
+      const col = getComponentColor(idx);
+      grp.forEach(n => { state.componentColorMap[n] = col; });
+    });
+
+    el.statDevices.textContent = String(state.devices.length);
+    el.statLinks.textContent = String(state.links.length);
+    el.statComponents.textContent = String(state.components);
+
+    if (topologyChanged && state.devices.length > 0) {
+      el.emptyState.style.display = 'none';
+      computeLiveTieredLayout(forceLayout);
+      resizeCanvas();
+    } else if (state.devices.length > 0 && state.liveEdgeGeometry.size === 0) {
+      computeLiveTieredLayout(false);
+    }
+
+    renderLiveUI(st);
+    render();
+  }
+
+  function populateLiveDropdowns(st) {
+    const devNames = (st.devices || []).map(d => d.name);
+    const nonMonNames = (st.devices || []).filter(d => !d.isMonitor).map(d => d.name);
+    const linkItems = (st.links || []).map(l => ({ value: `${l.a}:${l.b}`, text: `${l.a} to ${l.b} (${l.baseLatency}ms)` }));
+
+    function syncSel(sel, items, chosenVal) {
+      if (!sel) return;
+      const cur = chosenVal || sel.value;
+      sel.innerHTML = '';
+      items.forEach(it => {
+        const val = typeof it === 'object' ? it.value : it;
+        const txt = typeof it === 'object' ? it.text : it;
+        const opt = safeElem('option', { value: val, text: txt });
+        if (val === cur) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    }
+
+    const flow = st.flow || {};
+    syncSel(el.liveFlowSrc, devNames, flow.src);
+    syncSel(el.liveFlowDst, devNames, flow.dst);
+    syncSel(el.liveFaultDevice, nonMonNames);
+    syncSel(el.liveFaultLink, linkItems);
+    syncSel(el.liveBackupA, devNames);
+    syncSel(el.liveBackupB, devNames);
+    if (el.liveBackupB.options.length > 1 && el.liveBackupB.value === el.liveBackupA.value) {
+      el.liveBackupB.selectedIndex = 1;
+    }
+  }
+
+  function renderLiveUI(st) {
+    el.liveTickReadout.textContent = `t = ${st.tick}s${st.running ? ' (LIVE)' : ' (PAUSED)'}`;
+    el.liveSeed.value = String(st.seed);
+    el.liveSpeed.value = String(st.speedMs);
+    el.liveSpeedLabel.textContent = String(st.speedMs);
+    el.liveRandomFaults.checked = Boolean(st.randomFaults);
+
+    el.algoIndicatorDot.style.backgroundColor = (st.alerts && st.alerts.length > 0)
+      ? 'var(--accent-danger)' : 'var(--accent-success)';
+    el.algoStatusText.textContent = (st.alerts && st.alerts.length > 0)
+      ? `${st.alerts.length} alert(s) active` : `Simulated t=${st.tick}s`;
+
+    populateLiveDropdowns(st);
+
+    // Metrics
+    const m = st.metrics || {};
+    el.metricUptime.textContent = `${m.uptimePct !== undefined ? m.uptimePct : 100}%`;
+    el.metricLoss.textContent = `${m.packetLossPct !== undefined ? m.packetLossPct : 0}%`;
+    el.metricLatency.textContent = `${m.avgLatencyMs !== undefined ? m.avgLatencyMs : 0}ms`;
+    el.metricDetect.textContent = m.detectionTimeS != null ? `${m.detectionTimeS}s` : '--';
+    el.metricRecover.textContent = m.recoveryTimeS != null ? `${m.recoveryTimeS}s` : '--';
+
+    const fl = st.flow || {};
+    if (fl.route && fl.route.length > 1) {
+      el.liveRouteSummary.textContent = `Route: ${fl.route.join(' -> ')} (cost ${fl.cost}${fl.converging ? ', converging...' : ''})`;
+    } else if (fl.src && fl.dst) {
+      el.liveRouteSummary.textContent = `Route: ${fl.src} -> ${fl.dst} UNREACHABLE`;
+    }
+
+    // Weak-point warnings
+    el.liveWeakWarnings.innerHTML = '';
+    const warns = st.weakWarnings || [];
+    if (warns.length === 0) {
+      el.liveWeakWarnings.appendChild(safeElem('span', { className: 'empty-ticket-hint', text: 'No bridges or single points of failure detected.' }));
+    } else {
+      warns.slice(0, 6).forEach(w => {
+        el.liveWeakWarnings.appendChild(safeElem('div', { className: 'weak-warning-item', text: w }));
+      });
+    }
+
+    // Alerts ranked by C Max-Heap
+    const alerts = st.alerts || [];
+    el.liveAlertCount.textContent = `${alerts.length} active`;
+    el.liveAlertsList.innerHTML = '';
+    if (alerts.length === 0) {
+      el.liveAlertsList.appendChild(safeElem('span', { className: 'empty-ticket-hint', text: 'No active alerts. Network healthy.' }));
+    } else {
+      alerts.forEach(a => {
+        const row = safeElem('div', { className: `alert-row sev-${a.severity}` }, [
+          safeElem('span', { className: 'alert-sev-tag', text: a.severityLabel || `S${a.severity}` }),
+          safeElem('span', { className: 'alert-tick', text: `t=${a.tick}s` }),
+          safeElem('span', { className: 'alert-msg', text: `${a.rootCause} — ${a.message}` })
+        ]);
+        el.liveAlertsList.appendChild(row);
+      });
+    }
+
+    if (st.comparison) {
+      renderComparisonCard(st.comparison);
+    }
+
+    renderDsaInspector(st);
+  }
+
+  function renderComparisonCard(comp) {
+    if (!comp || !comp.before || !comp.after) return;
+    el.liveComparisonBox.style.display = 'block';
+    el.liveComparisonBox.innerHTML = '';
+    el.liveComparisonBox.appendChild(safeElem('div', {
+      style: 'font-weight:700; margin-bottom:4px;',
+      text: `Before vs After Backup (seed ${comp.seed})`
+    }));
+    el.liveComparisonBox.appendChild(safeElem('div', {
+      style: 'color:var(--accent-danger);',
+      text: `Before: ${comp.before.unreachableCount} unreachable, ${comp.before.components} island(s), route ${comp.before.routeAlive ? 'UP' : 'BROKEN'}`
+    }));
+    el.liveComparisonBox.appendChild(safeElem('div', {
+      style: 'color:var(--accent-success); margin-top:2px;',
+      text: `After: ${comp.after.unreachableCount} unreachable, ${comp.after.components} island(s), route ${comp.after.routeAlive ? (comp.after.routePath || []).join('->') : 'BROKEN'}`
+    }));
+  }
+
+  function renderDsaInspector(st) {
+    const events = st.dsaEvents || [];
+    el.dsaEventList.innerHTML = '';
+    if (events.length === 0) {
+      el.dsaEventList.appendChild(safeElem('span', { className: 'empty-ticket-hint', text: 'No events yet.' }));
+      return;
+    }
+
+    if (!state.dsaInspectorPaused || state.dsaSelectedSeq === null) {
+      state.dsaSelectedSeq = events[events.length - 1].seq;
+    }
+
+    let selectedEv = events.find(e => e.seq === state.dsaSelectedSeq) || events[events.length - 1];
+    events.slice().reverse().forEach(ev => {
+      const btn = safeElem('button', {
+        className: `dsa-event-btn ${ev.seq === selectedEv.seq ? 'active' : ''}`,
+        onClick: () => {
+          state.dsaInspectorPaused = true;
+          el.btnDsaPause.textContent = 'Resume';
+          state.dsaSelectedSeq = ev.seq;
+          renderDsaInspector(state.liveState);
+        }
+      }, [
+        safeElem('span', { text: `[t=${ev.tick}s] ${ev.event}` }),
+        safeElem('span', { style: 'color:var(--color-ink-muted);', text: ev.algorithm.split(' ')[0] })
+      ]);
+      el.dsaEventList.appendChild(btn);
+    });
+
+    el.dsaDetailAlgo.textContent = selectedEv.algorithm;
+    el.dsaDetailComplexity.textContent = selectedEv.complexity;
+    el.dsaDetailWhy.textContent = selectedEv.why;
+    el.dsaDetailState.textContent = JSON.stringify(selectedEv.state, null, 2);
+  }
+
+  async function injectLiveFault(payload) {
+    try {
+      const st = await liveFetch('/api/live/fault', payload);
+      applyLiveState(st);
+      if (st.message) showToast(st.message, 'info');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  // Live Mode Event Listeners
+  document.querySelectorAll('input[name="live-view-mode"]').forEach(radio => {
+    radio.addEventListener('change', (e) => {
+      state.liveViewMode = e.target.value;
+      if (state.liveState) applyLiveState(state.liveState);
+    });
+  });
+
+  el.btnLiveLoadCampus.addEventListener('click', async () => {
+    try {
+      const st = await liveFetch('/api/live/init', {
+        source: 'campus',
+        seed: parseInt(el.liveSeed.value || '42', 10),
+        randomFaults: el.liveRandomFaults.checked
+      });
+      el.liveComparisonBox.style.display = 'none';
+      applyLiveState(st, true);
+      showToast('Campus network loaded into Simulated network', 'success');
+    } catch (err) { showToast(err.message, 'error'); }
+  });
+
+  el.btnLiveUseBuild.addEventListener('click', async () => {
+    try {
+      const st = await liveFetch('/api/live/init', {
+        source: 'current',
+        seed: parseInt(el.liveSeed.value || '42', 10),
+        randomFaults: el.liveRandomFaults.checked
+      });
+      el.liveComparisonBox.style.display = 'none';
+      applyLiveState(st, true);
+      showToast('Cloned Build topology into Simulated network', 'success');
+    } catch (err) { showToast(err.message, 'error'); }
+  });
+
+  if (el.btnLiveResetLayout) {
+    el.btnLiveResetLayout.addEventListener('click', () => {
+      if (state.activeTask !== 'live') return;
+      computeLiveTieredLayout(true);
+      autoFitGraph();
+      showToast('Tiered layout restored', 'info');
+    });
+  }
+
+  el.btnLiveCampusDemo.addEventListener('click', async () => {
+    try {
+      const st = await liveFetch('/api/live/campus-demo', {});
+      switchDockTab('live-monitor');
+      applyLiveState(st, true);
+      showToast(st.message || 'Campus demo completed', 'success');
+    } catch (err) { showToast(err.message, 'error'); }
+  });
+
+  el.btnLiveStart.addEventListener('click', async () => {
+    try {
+      const st = await liveFetch('/api/live/control', {
+        action: 'start',
+        seed: parseInt(el.liveSeed.value || '42', 10),
+        speedMs: parseInt(el.liveSpeed.value || '1000', 10),
+        randomFaults: el.liveRandomFaults.checked,
+        flowSrc: el.liveFlowSrc.value,
+        flowDst: el.liveFlowDst.value
+      });
+      applyLiveState(st);
+      startLivePolling();
+    } catch (err) { showToast(err.message, 'error'); }
+  });
+
+  el.btnLivePause.addEventListener('click', async () => {
+    stopLivePolling();
+    try {
+      const st = await liveFetch('/api/live/control', { action: 'pause' });
+      applyLiveState(st);
+    } catch (err) { showToast(err.message, 'error'); }
+  });
+
+  el.btnLiveStep.addEventListener('click', async () => {
+    stopLivePolling();
+    try {
+      const st = await liveFetch('/api/live/control', {
+        action: 'step',
+        speedMs: parseInt(el.liveSpeed.value || '1000', 10),
+        randomFaults: el.liveRandomFaults.checked,
+        flowSrc: el.liveFlowSrc.value,
+        flowDst: el.liveFlowDst.value
+      });
+      applyLiveState(st);
+    } catch (err) { showToast(err.message, 'error'); }
+  });
+
+  el.btnLiveReset.addEventListener('click', async () => {
+    stopLivePolling();
+    try {
+      const st = await liveFetch('/api/live/control', {
+        action: 'reset',
+        seed: parseInt(el.liveSeed.value || '42', 10)
+      });
+      el.liveComparisonBox.style.display = 'none';
+      applyLiveState(st);
+      showToast('Simulated network reset', 'info');
+    } catch (err) { showToast(err.message, 'error'); }
+  });
+
+  el.liveSpeed.addEventListener('input', async (e) => {
+    const val = parseInt(e.target.value, 10);
+    el.liveSpeedLabel.textContent = String(val);
+    try {
+      await liveFetch('/api/live/control', { action: 'config', speedMs: val });
+    } catch (err) { }
+  });
+
+  el.liveRandomFaults.addEventListener('change', async () => {
+    try {
+      const st = await liveFetch('/api/live/control', {
+        action: 'config',
+        randomFaults: el.liveRandomFaults.checked
+      });
+      applyLiveState(st);
+    } catch (err) { }
+  });
+
+  el.liveFlowSrc.addEventListener('change', async () => {
+    try {
+      const st = await liveFetch('/api/live/control', {
+        action: 'config',
+        flowSrc: el.liveFlowSrc.value,
+        flowDst: el.liveFlowDst.value
+      });
+      applyLiveState(st);
+    } catch (err) { }
+  });
+
+  el.liveFlowDst.addEventListener('change', async () => {
+    try {
+      const st = await liveFetch('/api/live/control', {
+        action: 'config',
+        flowSrc: el.liveFlowSrc.value,
+        flowDst: el.liveFlowDst.value
+      });
+      applyLiveState(st);
+    } catch (err) { }
+  });
+
+  el.liveFaultType.addEventListener('change', () => {
+    const isDev = el.liveFaultType.value === 'device_crash';
+    el.liveFaultDeviceWrap.style.display = isDev ? 'block' : 'none';
+    el.liveFaultLinkWrap.style.display = isDev ? 'none' : 'block';
+  });
+
+  el.btnLiveInjectFault.addEventListener('click', () => {
+    const ftype = el.liveFaultType.value;
+    if (ftype === 'device_crash') {
+      injectLiveFault({ type: ftype, name: el.liveFaultDevice.value });
+    } else {
+      const [a, b] = (el.liveFaultLink.value || '').split(':');
+      if (a && b) injectLiveFault({ type: ftype, a, b, penalty: 50 });
+    }
+  });
+
+  el.btnLiveRepairAll.addEventListener('click', () => {
+    injectLiveFault({ type: 'repair', scope: 'all' });
+  });
+
+  el.btnLiveAddBackup.addEventListener('click', async () => {
+    try {
+      const st = await liveFetch('/api/live/backup', {
+        a: el.liveBackupA.value,
+        b: el.liveBackupB.value,
+        latency: parseInt(el.liveBackupLat.value || '6', 10)
+      });
+      applyLiveState(st, true);
+      showToast(st.message || 'Backup link added', 'success');
+    } catch (err) { showToast(err.message, 'error'); }
+  });
+
+  el.btnLiveReplay.addEventListener('click', async () => {
+    try {
+      const st = await liveFetch('/api/live/replay', {});
+      switchDockTab('live-monitor');
+      applyLiveState(st);
+      showToast(st.message || 'Fault replayed', 'success');
+    } catch (err) { showToast(err.message, 'error'); }
+  });
+
+  el.btnDsaPause.addEventListener('click', () => {
+    state.dsaInspectorPaused = !state.dsaInspectorPaused;
+    el.btnDsaPause.textContent = state.dsaInspectorPaused ? 'Resume' : 'Pause';
+    if (state.liveState) renderDsaInspector(state.liveState);
+  });
+
+  el.btnDsaPrev.addEventListener('click', () => {
+    if (!state.liveState || !(state.liveState.dsaEvents || []).length) return;
+    const events = state.liveState.dsaEvents;
+    state.dsaInspectorPaused = true;
+    el.btnDsaPause.textContent = 'Resume';
+    const idx = events.findIndex(e => e.seq === state.dsaSelectedSeq);
+    const prevIdx = idx > 0 ? idx - 1 : 0;
+    state.dsaSelectedSeq = events[prevIdx].seq;
+    renderDsaInspector(state.liveState);
+  });
+
+  el.btnDsaNext.addEventListener('click', () => {
+    if (!state.liveState || !(state.liveState.dsaEvents || []).length) return;
+    const events = state.liveState.dsaEvents;
+    state.dsaInspectorPaused = true;
+    el.btnDsaPause.textContent = 'Resume';
+    const idx = events.findIndex(e => e.seq === state.dsaSelectedSeq);
+    const nextIdx = (idx >= 0 && idx + 1 < events.length) ? idx + 1 : events.length - 1;
+    state.dsaSelectedSeq = events[nextIdx].seq;
+    renderDsaInspector(state.liveState);
   });
 
   // --- Light / Dark Theme ---

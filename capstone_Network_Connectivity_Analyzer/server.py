@@ -14,7 +14,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import urlparse, unquote
+
+from live_sim import LiveSimulation
 
 DEVICE_NAME_REGEX = re.compile(r"^[A-Za-z0-9_-]{1,31}$")
 PORT = 8080
@@ -68,7 +71,7 @@ def ensure_binary():
         out_path = os.path.join(BASE_DIR, exe_name)
         src_files = [
             os.path.join(BASE_DIR, "src", f)
-            for f in ["graph.c", "bfs.c", "dfs.c", "unionfind.c", "dijkstra.c", "faults.c", "cli.c", "api.c", "main.c"]
+            for f in ["graph.c", "hashtable.c", "maxheap.c", "bfs.c", "dfs.c", "unionfind.c", "dijkstra.c", "faults.c", "cli.c", "api.c", "main.c"]
         ]
         cmd = ["gcc", "-std=c11", "-Wall", "-Wextra", "-O2", f"-I{os.path.join(BASE_DIR, 'src')}", "-o", out_path] + src_files + ["-lm"]
         try:
@@ -113,9 +116,16 @@ class NetworkState:
                 name = parts[1]
                 if not DEVICE_NAME_REGEX.match(name):
                     return False, f"Invalid device name: {name}"
+                dtype = "router"
+                is_mon = False
+                for tok in parts[2:]:
+                    if tok.startswith("type="):
+                        dtype = tok.split("=", 1)[1]
+                    elif tok == "role=monitor":
+                        is_mon = True
                 if name not in dev_set:
                     dev_set.add(name)
-                    devices.append({"id": len(devices), "name": name})
+                    devices.append({"id": len(devices), "name": name, "type": dtype, "is_monitor": is_mon})
             elif parts[0] == "LINK" and len(parts) >= 3:
                 a, b = parts[1], parts[2]
                 cost = 1
@@ -130,16 +140,40 @@ class NetworkState:
                     return False, f"Invalid device name in link: {a} - {b}"
                 if a == b:
                     return False, f"Self-loops are not allowed: {a}"
+                lat, jit, cap = cost, 1, 100
+                for tok in parts[4:]:
+                    if tok.startswith("lat="):
+                        try:
+                            lat = int(tok.split("=", 1)[1])
+                        except ValueError:
+                            pass
+                    elif tok.startswith("jit="):
+                        try:
+                            jit = int(tok.split("=", 1)[1])
+                        except ValueError:
+                            pass
+                    elif tok.startswith("cap="):
+                        try:
+                            cap = int(tok.split("=", 1)[1])
+                        except ValueError:
+                            pass
                 if a not in dev_set:
                     dev_set.add(a)
-                    devices.append({"id": len(devices), "name": a})
+                    devices.append({"id": len(devices), "name": a, "type": "router", "is_monitor": False})
                 if b not in dev_set:
                     dev_set.add(b)
-                    devices.append({"id": len(devices), "name": b})
+                    devices.append({"id": len(devices), "name": b, "type": "router", "is_monitor": False})
                 canon = tuple(sorted([a, b]))
                 if canon not in link_set:
                     link_set.add(canon)
-                    links.append({"a": canon[0], "b": canon[1], "cost": cost})
+                    links.append({
+                        "a": canon[0],
+                        "b": canon[1],
+                        "cost": cost,
+                        "base_latency": lat,
+                        "jitter": jit,
+                        "capacity": cap,
+                    })
             elif len(parts) == 1:
                 name = parts[0]
                 if not DEVICE_NAME_REGEX.match(name):
@@ -196,6 +230,43 @@ class NetworkState:
 
 
 STATE = NetworkState()
+LIVE_SIM = None
+LIVE_SIM_LOCK = threading.Lock()
+LIVE_CLOCK_THREAD = None
+
+
+def get_live_sim():
+    global LIVE_SIM
+    with LIVE_SIM_LOCK:
+        if LIVE_SIM is None:
+            LIVE_SIM = LiveSimulation(run_c_command, DATA_DIR)
+        return LIVE_SIM
+
+
+def _live_clock_worker():
+    while True:
+        sim = get_live_sim()
+        with sim.lock:
+            is_running = sim.running
+            delay_s = max(0.15, sim.speed_ms / 1000.0)
+        if not is_running:
+            break
+        try:
+            sim.step_tick()
+        except Exception as e:
+            print(f"[LiveSim] Tick error: {e}")
+            with sim.lock:
+                sim.running = False
+            break
+        time.sleep(delay_s)
+
+
+def ensure_live_clock_running():
+    global LIVE_CLOCK_THREAD
+    with LIVE_SIM_LOCK:
+        if LIVE_CLOCK_THREAD is None or not LIVE_CLOCK_THREAD.is_alive():
+            LIVE_CLOCK_THREAD = threading.Thread(target=_live_clock_worker, daemon=True)
+            LIVE_CLOCK_THREAD.start()
 
 
 def run_c_command(command, extra_args=None, custom_txt=None):
@@ -320,6 +391,13 @@ class NetworkApiHandler(http.server.BaseHTTPRequestHandler):
         if path == "/api/report":
             report_text = self.generate_plain_text_report()
             self.send_text(200, report_text)
+            return
+
+        if path == "/api/live/state":
+            sim = get_live_sim()
+            st = sim.get_state()
+            st["localMode"] = True
+            self.send_json(200, st)
             return
 
         self.send_json(404, {"ok": False, "error": f"Endpoint not found: {path}"})
@@ -533,6 +611,169 @@ class NetworkApiHandler(http.server.BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True, "message": "Import successful", "summary": summary if ok_c else None})
             else:
                 self.send_json(400, {"ok": False, "error": msg})
+            return
+
+        if path == "/api/live/init":
+            body, err = self.parse_json_body()
+            if err:
+                body = {}
+            source = body.get("source", "campus")
+            seed = body.get("seed", 42)
+            try:
+                seed = int(seed)
+            except (ValueError, TypeError):
+                self.send_json(400, {"ok": False, "error": "Seed must be an integer"})
+                return
+            sim = get_live_sim()
+            if source == "current":
+                snap = STATE.get_snapshot()
+                if not snap["devices"]:
+                    self.send_json(400, {"ok": False, "error": "Current Build topology is empty"})
+                    return
+                sim.load_from_topology(snap["devices"], snap["links"], seed=seed)
+            else:
+                campus_path = os.path.join(DATA_DIR, "campus_network.txt")
+                if not os.path.isfile(campus_path):
+                    self.send_json(404, {"ok": False, "error": "Campus network file missing"})
+                    return
+                with open(campus_path, "r", encoding="utf-8", errors="replace") as f:
+                    sim.load_from_txt(f.read(), seed=seed)
+            if "randomFaults" in body:
+                with sim.lock:
+                    sim.random_faults = bool(body["randomFaults"])
+            st = sim.get_state()
+            st["localMode"] = True
+            self.send_json(200, st)
+            return
+
+        if path == "/api/live/control":
+            body, err = self.parse_json_body()
+            if err:
+                self.send_json(400, {"ok": False, "error": err})
+                return
+            action = body.get("action", "")
+            sim = get_live_sim()
+
+            with sim.lock:
+                if "speedMs" in body:
+                    try:
+                        spd = int(body["speedMs"])
+                        sim.speed_ms = max(200, min(3000, spd))
+                    except (ValueError, TypeError):
+                        self.send_json(400, {"ok": False, "error": "Invalid speedMs"})
+                        return
+                if "randomFaults" in body:
+                    sim.random_faults = bool(body["randomFaults"])
+                if "flowSrc" in body and body["flowSrc"] in sim.devices:
+                    sim.flow_src = body["flowSrc"]
+                if "flowDst" in body and body["flowDst"] in sim.devices:
+                    sim.flow_dst = body["flowDst"]
+
+            if action == "start":
+                with sim.lock:
+                    if "seed" in body:
+                        try:
+                            new_seed = int(body["seed"])
+                            if sim.tick == 0:
+                                sim.seed = new_seed
+                                sim.rng.seed(new_seed)
+                        except (ValueError, TypeError):
+                            pass
+                    sim.running = True
+                ensure_live_clock_running()
+            elif action == "pause":
+                with sim.lock:
+                    sim.running = False
+            elif action == "step":
+                with sim.lock:
+                    sim.running = False
+                sim.step_tick()
+            elif action == "reset":
+                new_seed = body.get("seed", sim.seed)
+                try:
+                    new_seed = int(new_seed)
+                except (ValueError, TypeError):
+                    self.send_json(400, {"ok": False, "error": "Seed must be an integer"})
+                    return
+                with sim.lock:
+                    sim._reset_runtime_only(seed=new_seed)
+            elif action == "config":
+                pass
+            else:
+                self.send_json(400, {"ok": False, "error": f"Invalid live control action: {action}"})
+                return
+
+            st = sim.get_state()
+            st["localMode"] = True
+            self.send_json(200, st)
+            return
+
+        if path == "/api/live/fault":
+            body, err = self.parse_json_body()
+            if err:
+                self.send_json(400, {"ok": False, "error": err})
+                return
+            ftype = body.get("type", "")
+            sim = get_live_sim()
+            ok_f, msg = sim.inject_fault(ftype, body)
+            if not ok_f:
+                self.send_json(400, {"ok": False, "error": msg})
+                return
+            st = sim.get_state()
+            st["message"] = msg
+            st["localMode"] = True
+            self.send_json(200, st)
+            return
+
+        if path == "/api/live/backup":
+            body, err = self.parse_json_body()
+            if err:
+                self.send_json(400, {"ok": False, "error": err})
+                return
+            a = (body.get("a") or "").strip()
+            b = (body.get("b") or "").strip()
+            if not DEVICE_NAME_REGEX.match(a) or not DEVICE_NAME_REGEX.match(b):
+                self.send_json(400, {"ok": False, "error": "Valid 'a' and 'b' device names required"})
+                return
+            lat = body.get("latency", 6)
+            jit = body.get("jitter", 1)
+            cap = body.get("capacity", 200)
+            sim = get_live_sim()
+            ok_b, msg = sim.add_backup_link(a, b, base_latency=lat, jitter=jit, capacity=cap)
+            if not ok_b:
+                self.send_json(400, {"ok": False, "error": msg})
+                return
+            st = sim.get_state()
+            st["message"] = msg
+            st["localMode"] = True
+            self.send_json(200, st)
+            return
+
+        if path == "/api/live/replay":
+            body, _ = self.parse_json_body()
+            sim = get_live_sim()
+            ok_r, msg, comparison = sim.replay_with_comparison(body.get("fault") if isinstance(body, dict) else None)
+            if not ok_r:
+                self.send_json(400, {"ok": False, "error": msg})
+                return
+            st = sim.get_state()
+            st["message"] = msg
+            st["comparison"] = comparison
+            st["localMode"] = True
+            self.send_json(200, st)
+            return
+
+        if path == "/api/live/campus-demo":
+            sim = get_live_sim()
+            ok_d, msg, comparison = sim.run_campus_demo()
+            if not ok_d:
+                self.send_json(400, {"ok": False, "error": msg})
+                return
+            st = sim.get_state()
+            st["message"] = msg
+            st["comparison"] = comparison
+            st["localMode"] = True
+            self.send_json(200, st)
             return
 
         self.send_json(404, {"ok": False, "error": f"Endpoint not found: {path}"})

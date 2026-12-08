@@ -3,8 +3,8 @@ CFLAGS = -std=c11 -Wall -Wextra -O2 -Isrc
 LDFLAGS = -lm
 PYTHON = python
 
-SRCS = src/graph.c src/bfs.c src/dfs.c src/unionfind.c src/dijkstra.c src/faults.c src/cli.c src/api.c src/main.c
-TEST_SRCS = src/graph.c src/bfs.c src/dfs.c src/unionfind.c src/dijkstra.c src/faults.c tests/test_c_core.c
+SRCS = src/graph.c src/hashtable.c src/maxheap.c src/bfs.c src/dfs.c src/unionfind.c src/dijkstra.c src/faults.c src/cli.c src/api.c src/main.c
+TEST_SRCS = src/graph.c src/hashtable.c src/maxheap.c src/bfs.c src/dfs.c src/unionfind.c src/dijkstra.c src/faults.c tests/test_c_core.c
 
 ifeq ($(OS),Windows_NT)
     TARGET = analyzer.exe
